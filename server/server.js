@@ -576,7 +576,19 @@ function injectToolbar(html, slug) {
   return html + script;
 }
 
-function serveStatic(req, res, urlPath) {
+// The plugin's view of a mock: no editor bar, reloads itself on each edit
+// (see public/mock-live.js). Claude Code edits the file; the user watches.
+function mockVersion(dir) {
+  try { return String(Math.round(fs.statSync(path.join(dir, WORKING_FILE)).mtimeMs)); } catch { return null; }
+}
+
+function injectLive(html, slug, dir) {
+  const script = `<script>window.__PM_SLUG=${JSON.stringify(slug)};window.__PM_VERSION=${JSON.stringify(mockVersion(dir))};document.currentScript.remove();</script>\n<script src="/mock-live.js"></script>\n`;
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${script}</body>`);
+  return html + script;
+}
+
+function serveStatic(req, res, urlPath, live = false) {
   // urlPath is everything after "/mock/", e.g. "some-slug/working.html"
   const parts = urlPath.split("/").filter(Boolean);
   if (parts.length < 2) return notFound(res);
@@ -593,8 +605,8 @@ function serveStatic(req, res, urlPath) {
   const relName = rest.join("/");
   fs.readFile(filePath, "utf8", (err, data) => {
     if (err) return notFound(res);
-    if (relName === WORKING_FILE) data = injectToolbar(data, slug);
-    res.writeHead(200, { "Content-Type": MIME[path.extname(filePath)] || "application/octet-stream" });
+    if (relName === WORKING_FILE) data = live ? injectLive(data, slug, dir) : injectToolbar(data, slug);
+    res.writeHead(200, { "Content-Type": MIME[path.extname(filePath)] || "application/octet-stream", ...(live ? { "Cache-Control": "no-store" } : {}) });
     res.end(data);
   });
 }
@@ -971,7 +983,8 @@ function handleMocksList(req, res, params) {
     const working = path.join(dir, WORKING_FILE);
     if (!fs.existsSync(working)) continue;
     const meta = readMeta(dir);
-    if (meta.kind === "design-system") continue;
+    if (meta.kind === "design-system" || meta.kind === "learn") continue;
+    if (String(meta.url || "").startsWith(`http://${HOST}`)) continue; // Page Bender's own pages
     if (q && !`${meta.title || ""} ${meta.url || ""}`.toLowerCase().includes(q)) continue;
     let edited = false;
     try { edited = fs.statSync(working).size !== fs.statSync(path.join(dir, ORIGINAL_FILE)).size || fs.readFileSync(working, "utf8") !== fs.readFileSync(path.join(dir, ORIGINAL_FILE), "utf8"); } catch {}
@@ -982,7 +995,7 @@ function handleMocksList(req, res, params) {
       capturedAt: meta.capturedAt || null,
       edited,
       gaps: meta.fidelityGaps || [],
-      link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}`,
+      link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`,
     });
   }
   mocks.sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));
@@ -1007,10 +1020,24 @@ function screenshotImage(dir) {
 // What Claude Code needs to edit one mock well: where the file is, what the
 // capture missed, and the same design context the in-page editor's agent
 // gets (the product's design system or the page's own, and the outline).
-function handleMockContext(req, res, slug) {
+async function handleMockContext(req, res, slug) {
   let dir;
   try { dir = resolveProjectDir(slug); } catch { return sendJson(res, 400, { ok: false, error: "missing or invalid slug" }); }
   if (!fs.existsSync(path.join(dir, WORKING_FILE))) return sendJson(res, 404, { ok: false, error: "unknown slug" });
+  // The editor bar starts learning the product's design system when a mock
+  // opens; without the bar, this does. Learning runs in the background
+  // (about a minute): until it is done, the design below is the page's own.
+  let learning = null;
+  try {
+    const known = readMeta(dir).product;
+    const info = known ? designSystemInfo(known) : null;
+    const current = info && (info.full || (info.quick && info.quick.ageDays === 0));
+    // Finding a copy probes every running one: skip it when there is nothing to learn.
+    const found = current ? { product: known } : await productForMock(dir);
+    if (!current) startQuickLearnFor(found);
+    const state = found && quickLearnState(found.product);
+    if (state && state.status === "running") learning = { done: state.done, total: state.total, note: "Learning the product's design system: call mock_context again in a minute for it." };
+  } catch {}
   const meta = readMeta(dir);
   // The in-page agent asks through a question file; Claude Code just asks.
   const design = `${designSystemPrompt(dir, slug)}${outlinePrompt(dir)}`.replace(/\nASKING:[\s\S]*?(?:\n\n|$)/g, "\n\n");
@@ -1025,7 +1052,8 @@ function handleMockContext(req, res, slug) {
     screenshotFile: screenshotImage(dir),
     changesFile: path.join(dir, CHANGES_FILE),
     gaps: meta.fidelityGaps || [],
-    link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}`,
+    link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`,
+    learning,
     design: design.trim(),
   });
 }
@@ -1133,10 +1161,19 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === "GET" && url.pathname.startsWith("/mock/")) {
-    return serveStatic(req, res, url.pathname.slice("/mock/".length));
+    return serveStatic(req, res, url.pathname.slice("/mock/".length), url.searchParams.get("view") === "live");
   }
   if (req.method === "GET" && url.pathname === "/mock-toolbar.js") {
     return servePublic(req, res, "mock-toolbar.js");
+  }
+  if (req.method === "GET" && url.pathname === "/mock-live.js") {
+    return servePublic(req, res, "mock-live.js");
+  }
+  if (req.method === "GET" && url.pathname === "/mock-version") {
+    let dir;
+    try { dir = resolveProjectDir(url.searchParams.get("slug")); } catch { return sendJson(res, 400, { ok: false }); }
+    res.setHeader("Cache-Control", "no-store");
+    return sendJson(res, 200, { ok: true, version: mockVersion(dir) });
   }
   if (req.method === "GET" && url.pathname.startsWith("/fonts/")) {
     return servePublic(req, res, url.pathname.slice(1));
@@ -1192,7 +1229,7 @@ const server = http.createServer((req, res) => {
     return handleMocksList(req, res, url.searchParams);
   }
   if (req.method === "GET" && url.pathname === "/mock-context") {
-    return handleMockContext(req, res, url.searchParams.get("slug"));
+    return handleMockContext(req, res, url.searchParams.get("slug")).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));
   }
   if (req.method === "GET" && url.pathname === "/page-design") {
     return handlePageDesign(req, res, url.searchParams);

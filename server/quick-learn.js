@@ -114,6 +114,11 @@ async function learn(state, { host, pageUrl, mocksDir, repoRoot, call, workerRea
       fs.writeFileSync(path.join(dsDir, "raw", `styles-${slug}.json`), JSON.stringify(styles, null, 1));
       const cap = await call("/agent/capture", { tabId, timeoutMs: 120000 });
       const captureSlug = cap.slug;
+      // A capture made only to learn from: kept out of the user's captures list.
+      try {
+        const metaFile = path.join(mocksDir, captureSlug, "meta.json");
+        fs.writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaFile, "utf8")), kind: "learn" }, null, 2));
+      } catch {}
       fs.copyFileSync(path.join(mocksDir, captureSlug, "original.html"), path.join(dsDir, "pages", `${slug}.html`));
       if (snap.screenshotFile && fs.existsSync(snap.screenshotFile)) fs.copyFileSync(snap.screenshotFile, path.join(dsDir, "pages", `${slug}.png`));
       state.pages.push({ page: label || "Start page", slug, url: (snap.url || "").replace(/^https:\/\/[^/]+/, ""), capture: captureSlug, file: `pages/${slug}.html`, screenshot: `pages/${slug}.png`, settledMs: snap.settled?.settledMs ?? null });

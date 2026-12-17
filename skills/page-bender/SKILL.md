@@ -36,14 +36,19 @@ directly in the mock's HTML file.
    working file before any feature work.
 
 6. **Hand over.** Say exactly: **"The page is captured, let's mock."** followed by the mock's
-   link, and open that link in Claude's built-in browser (the preview tools take a `url`).
+   link, and open that link in Claude's built-in browser (the preview tools take a `url`). The
+   link is the live view: no editor bar, and it reloads itself within a second of each edit,
+   keeping the scroll position and the screen that is showing. Links in the mock stay put.
 
 7. **Mock.** Before the first edit of a mock, call `mock_context` and follow its design
-   language. Then, for each request:
+   language. If it answers with `learning`, the product's design system is being learned in the
+   background: start from the page's own design and call `mock_context` again after about a
+   minute to pick the design system up. Then, for each request:
    - Edit `workingFile` directly. Match the size of the edit to the ask.
    - Use the product's own parts and measured values. Never a colour, font, size or radius the
      page doesn't use. A new component is built the way the page's library builds it.
-   - Reload the mock in the browser after the edit and look at it before saying it's done.
+   - The browser reloads by itself: after the edit, look at it (a screenshot) before saying it's
+     done. Never reload it yourself.
    - For a request that spans several screens, propose the screen list first and wait.
 
 8. **Export.** When the user says it's done:
