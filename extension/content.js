@@ -267,20 +267,38 @@
     }
     await Promise.all(Array.from({ length: FONT_FETCH_CONCURRENCY }, worker));
 
+    // A face is family + weight + style: a family often has several, and
+    // only the ones the live page actually used matter.
+    const faceKey = (family, weight, style) => {
+      const w = String(weight || "400").trim().toLowerCase();
+      const fam = String(family || "").trim().replace(/^['"]|['"]$/g, "").toLowerCase();
+      return `${fam}|${w === "normal" ? "400" : w === "bold" ? "700" : w}|${String(style || "normal").trim().toLowerCase()}`;
+    };
+    const blockFace = (block) => {
+      const prop = (name) => (block.match(new RegExp(`${name}\\s*:\\s*([^;}]+)`, "i")) || [])[1];
+      const fam = prop("font-family");
+      return fam ? faceKey(fam, prop("font-weight"), prop("font-style")) : null;
+    };
+
     let result = css;
     let embedded = 0;
     const failedUrls = new Map();
-    const failedFamilies = new Set();
+    const failedFaces = new Set();
+    const embeddedFaces = new Set();
     plans.forEach(({ block, tokens }, i) => {
-      if (!tokens.length) return;
+      const face = blockFace(block);
+      if (!tokens.length) {
+        if (face) embeddedFaces.add(face); // already a data: URL
+        return;
+      }
       const o = outcomes[i];
       if (o.dataUri) {
         result = result.replace(block, block.replace(o.token, `url(${o.dataUri})`));
         embedded++;
+        if (face) embeddedFaces.add(face);
       } else {
         for (const f of o.tried) failedUrls.set(f.url, f.error);
-        const fam = block.match(/font-family\s*:\s*([^;}]+)/i);
-        if (fam) failedFamilies.add(fam[1].trim().replace(/^['"]|['"]$/g, "").toLowerCase());
+        if (face) failedFaces.add(face);
       }
     });
     // One line per distinct missing file, not one per duplicated rule.
@@ -291,11 +309,15 @@
     // A font the capture couldn't embed is only a real gap if the live page
     // actually rendered it: CMS 404s some of its own fonts, so live and
     // capture already match there. document.fonts says which faces loaded.
+    // Compared face by face: CMS serves one Roboto weight and 404s the rest,
+    // so a family-level check flagged a gap the capture didn't have.
     const loaded = new Set();
     try {
-      document.fonts.forEach((f) => { if (f.status === "loaded") loaded.add(f.family.replace(/^['"]|['"]$/g, "").toLowerCase()); });
+      document.fonts.forEach((f) => { if (f.status === "loaded") loaded.add(faceKey(f.family, f.weight, f.style)); });
     } catch { /* older browsers: treat none as rendered */ }
-    const renderedMissing = [...failedFamilies].filter((f) => loaded.has(f));
+    const renderedMissing = [...new Set([...failedFaces]
+      .filter((face) => loaded.has(face) && !embeddedFaces.has(face))
+      .map((face) => face.split("|")[0]))];
     return { css: result, diagnostics: { rulesFound: blocks.length, embedded, failures, renderedMissing } };
   }
 

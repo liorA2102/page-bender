@@ -958,6 +958,78 @@ ${[header && `--- this-page-header ---\n${header}`, ...parts.map((p) => `--- ${p
 }
 
 
+// ---------- for Claude Code (the plugin's tools) ----------
+
+// Every capture, newest first, so Claude can offer to reuse one rather than
+// capture the same page again. ?q= matches the title or URL.
+function handleMocksList(req, res, params) {
+  const q = (params.get("q") || "").toLowerCase();
+  const mocks = [];
+  for (const slug of fs.readdirSync(MOCKS_DIR)) {
+    if (slug.startsWith("_") || slug.startsWith(".")) continue;
+    const dir = path.join(MOCKS_DIR, slug);
+    const working = path.join(dir, WORKING_FILE);
+    if (!fs.existsSync(working)) continue;
+    const meta = readMeta(dir);
+    if (meta.kind === "design-system") continue;
+    if (q && !`${meta.title || ""} ${meta.url || ""}`.toLowerCase().includes(q)) continue;
+    let edited = false;
+    try { edited = fs.statSync(working).size !== fs.statSync(path.join(dir, ORIGINAL_FILE)).size || fs.readFileSync(working, "utf8") !== fs.readFileSync(path.join(dir, ORIGINAL_FILE), "utf8"); } catch {}
+    mocks.push({
+      slug,
+      title: meta.title || "",
+      url: meta.url || "",
+      capturedAt: meta.capturedAt || null,
+      edited,
+      gaps: meta.fidelityGaps || [],
+      link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}`,
+    });
+  }
+  mocks.sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));
+  sendJson(res, 200, { ok: true, mocks });
+}
+
+// The capture screenshot is stored as a data URL in a text file, which
+// Claude Code can't look at. Decode it once to a PNG next to it.
+function screenshotImage(dir) {
+  const png = path.join(dir, "capture-screenshot.png");
+  if (fs.existsSync(png)) return png;
+  try {
+    const m = /^data:image\/(?:png|jpeg);base64,(.+)$/s.exec(fs.readFileSync(path.join(dir, SCREENSHOT_FILE), "utf8").trim());
+    if (!m) return null;
+    fs.writeFileSync(png, Buffer.from(m[1], "base64"));
+    return png;
+  } catch {
+    return null;
+  }
+}
+
+// What Claude Code needs to edit one mock well: where the file is, what the
+// capture missed, and the same design context the in-page editor's agent
+// gets (the product's design system or the page's own, and the outline).
+function handleMockContext(req, res, slug) {
+  let dir;
+  try { dir = resolveProjectDir(slug); } catch { return sendJson(res, 400, { ok: false, error: "missing or invalid slug" }); }
+  if (!fs.existsSync(path.join(dir, WORKING_FILE))) return sendJson(res, 404, { ok: false, error: "unknown slug" });
+  const meta = readMeta(dir);
+  // The in-page agent asks through a question file; Claude Code just asks.
+  const design = `${designSystemPrompt(dir, slug)}${outlinePrompt(dir)}`.replace(/\nASKING:[\s\S]*?(?:\n\n|$)/g, "\n\n");
+  sendJson(res, 200, {
+    ok: true,
+    slug,
+    title: meta.title || "",
+    url: meta.url || "",
+    capturedAt: meta.capturedAt || null,
+    workingFile: path.join(dir, WORKING_FILE),
+    originalFile: path.join(dir, ORIGINAL_FILE),
+    screenshotFile: screenshotImage(dir),
+    changesFile: path.join(dir, CHANGES_FILE),
+    gaps: meta.fidelityGaps || [],
+    link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}`,
+    design: design.trim(),
+  });
+}
+
 // Design-system files for the editor's link, served to this machine only.
 function serveDesignSystem(req, res, rel) {
   const filePath = path.resolve(DS_ROOT, rel);
@@ -1115,6 +1187,12 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && url.pathname === "/design-md") {
     return handleDesignMd(req, res, url.searchParams.get("slug"));
+  }
+  if (req.method === "GET" && url.pathname === "/mocks") {
+    return handleMocksList(req, res, url.searchParams);
+  }
+  if (req.method === "GET" && url.pathname === "/mock-context") {
+    return handleMockContext(req, res, url.searchParams.get("slug"));
   }
   if (req.method === "GET" && url.pathname === "/page-design") {
     return handlePageDesign(req, res, url.searchParams);
