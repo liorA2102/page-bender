@@ -2,9 +2,10 @@
 //
 // Page Bender never creates, wakes, extends or deletes an environment: it
 // only picks one that is already up. The list comes from the team's one-click
-// environment service, reached through a short Agent SDK run that uses that
-// service's MCP server from the user's own Claude Code setup, so it reuses the
-// sign-in Claude Code already holds and no token lives here.
+// environment service: Claude Code calls that service's MCP tool and hands
+// the result over, or, in a git checkout, Page Bender's own AI does it with a
+// short run of the user's Claude Code setup. Either way it reuses the sign-in
+// Claude Code already holds and no token lives here.
 //
 // Everything that names an internal host or service lives in
 // environments.local.json (gitignored; see environments.example.json),
@@ -13,7 +14,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { CONFIG_DIR } from "./paths.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,16 +26,6 @@ const CHOICE_FILE = path.join(CONFIG_DIR, "environments.choice.local.json");
 const LIST_MAX_AGE_MS = 5 * 60 * 1000;
 const MIN_TIME_LEFT_MS = 2 * 60 * 60 * 1000;
 const ANSWER_TIMEOUT_MS = 6000;
-
-// Built-in tools the list run must not reach for. allowedTools only
-// pre-approves tools; it does not restrict them, and an unrestricted run
-// wandered into the shell and a sub-agent. Tool search is switched off for
-// the run (see fetchListFromService), so the list tool is loaded up front.
-const DENIED_TOOLS = [
-  "Bash", "BashOutput", "KillShell", "Agent", "Task", "Read", "Write", "Edit", "Glob", "Grep",
-  "WebFetch", "WebSearch", "NotebookEdit", "TodoWrite", "Skill", "RemoteTrigger",
-  "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "SendMessage", "Monitor",
-];
 
 export function readConfig() {
   try {
@@ -96,87 +86,24 @@ function parseServiceDate(s) {
 let listCache = readJson(CACHE_FILE, { refreshedAt: 0, environments: [], status: "never", error: null });
 let refreshing = null;
 
-// How long to wait for the service's MCP server to connect before giving up.
-const CONNECT_TIMEOUT_MS = 30000;
+// Who fetches the list from the environment service. In a git checkout,
+// Page Bender's own AI (agents.js) does, through the user's Claude Code
+// setup. In the plugin, Claude Code calls the service through the Aura MCP
+// gateway itself and posts the result to /environments/list (acceptList).
+let listFetcher = null;
+export function setListFetcher(fn) {
+  listFetcher = fn;
+}
 
-async function fetchListFromService(listTool) {
-  let toolUseId = null;
-  let payload = null;
-  let toolError = null;
-  let resultText = null;
-  // The prompt is held back until the service's MCP server has connected:
-  // sent straight away, the model can call the tool before it exists.
-  const serverName = listTool.split("__")[1];
-  let release;
-  const connected = new Promise((resolve) => { release = resolve; });
-  async function* prompt() {
-    if (!(await connected)) return;
-    yield {
-      type: "user",
-      message: { role: "user", content: `Call ${listTool} once with no arguments. Do nothing else, then reply "done".` },
-      parent_tool_use_id: null,
-    };
-  }
-  const q = query({
-    prompt: prompt(),
-    options: {
-      model: "claude-haiku-4-5-20251001",
-      maxTurns: 4,
-      allowedTools: [listTool],
-      disallowedTools: DENIED_TOOLS,
-      env: { ...process.env, ENABLE_TOOL_SEARCH: "false" },
-      stderr: (data) => console.error(`[environments-stderr] ${data}`),
-    },
-  });
-  const deadline = Date.now() + CONNECT_TIMEOUT_MS;
-  let status = "pending";
-  while (Date.now() < deadline) {
-    const servers = await q.mcpServerStatus().catch(() => []);
-    status = servers.find((srv) => srv.name === serverName)?.status || "missing";
-    if (status !== "pending") break;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  if (status !== "connected") {
-    release(false);
-    try { q.close(); } catch {}
-    return {
-      ok: false,
-      authExpired: status === "needs-auth",
-      error: status === "needs-auth"
-        ? `the ${serverName} MCP server needs signing in again (run /mcp in Claude Code)`
-        : `the ${serverName} MCP server is ${status}`,
-    };
-  }
-  release(true);
-  try {
-    for await (const msg of q) {
-      if (msg.type === "assistant") {
-        for (const c of msg.message.content || []) {
-          if (c.type === "tool_use" && c.name === listTool) toolUseId = c.id;
-        }
-      }
-      if (msg.type === "user") {
-        for (const c of msg.message.content || []) {
-          if (c.type !== "tool_result" || c.tool_use_id !== toolUseId) continue;
-          const text = Array.isArray(c.content) ? c.content.map((p) => p.text || "").join("") : String(c.content || "");
-          if (c.is_error) toolError = text;
-          else payload = text;
-        }
-        // The raw tool result is all we need; the model's reply is not.
-        if (payload || toolError) break;
-      }
-      if (msg.type === "result") resultText = msg.result || msg.subtype;
-    }
-  } finally {
-    try { q.close(); } catch {}
-  }
-  const failure = toolError || (!payload ? resultText || "the environment service returned nothing" : null);
-  if (failure) {
-    const authExpired = /sign in|authenticat|oauth/i.test(failure);
-    return { ok: false, authExpired, error: failure.slice(0, 300) };
-  }
-  const parsed = JSON.parse(payload);
-  return { ok: true, environments: parsed.environments || [] };
+// A list Claude Code fetched and handed over: the environment service's raw
+// result, an object with an "environments" array, or the array itself.
+export function acceptList(payload) {
+  const environments = Array.isArray(payload) ? payload : Array.isArray(payload?.environments) ? payload.environments : null;
+  if (!environments) return { ok: false, error: "expected the environment service's result, with an environments list" };
+  listCache = { refreshedAt: Date.now(), environments, status: "ok", error: null };
+  writeJson(CACHE_FILE, listCache);
+  console.log(`[environments] list handed over: ${environments.length} environments`);
+  return { ok: true, count: environments.length };
 }
 
 export function refreshList() {
@@ -184,7 +111,12 @@ export function refreshList() {
   const startedAt = Date.now();
   const listTool = readConfig()?.listTool;
   if (!listTool) return Promise.resolve({ ...listCache, status: "error", error: "no listTool in environments.local.json" });
-  refreshing = fetchListFromService(listTool)
+  if (!listFetcher) {
+    // Nothing here can reach the service: Claude Code fetches and hands it over.
+    const fresh = listCache.status === "ok" && Date.now() - listCache.refreshedAt < LIST_MAX_AGE_MS;
+    return Promise.resolve(fresh ? listCache : { ...listCache, status: "needs-list", error: `call ${listTool} and POST its result to /environments/list` });
+  }
+  refreshing = listFetcher(listTool)
     .catch((err) => ({ ok: false, authExpired: /sign in|authenticat|oauth/i.test(err.message), error: err.message.slice(0, 300) }))
     .then((r) => {
       // A failed refresh keeps the last good list and says why.

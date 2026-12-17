@@ -52,7 +52,10 @@ if (first.state === "up") done(true, { started: false, url: `http://127.0.0.1:${
 if (first.state === "other") done(false, { error: `Port ${PORT} is taken by something that is not Page Bender. Free it and try again.` });
 
 if (!fs.existsSync(path.join(SERVER_DIR, "node_modules"))) {
-  const npm = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], { cwd: SERVER_DIR, encoding: "utf8" });
+  // The Claude Agent SDK is only for agents.js; an install without that file
+  // (the plugin) skips it.
+  const omit = fs.existsSync(path.join(SERVER_DIR, "agents.js")) ? ["--omit=dev"] : ["--omit=dev", "--omit=optional"];
+  const npm = spawnSync("npm", ["install", ...omit, "--no-audit", "--no-fund"], { cwd: SERVER_DIR, encoding: "utf8" });
   if (npm.status !== 0) done(false, { error: "Installing the server's packages failed (npm install).", detail: (npm.stderr || "").slice(-800) });
 }
 
