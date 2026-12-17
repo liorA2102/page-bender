@@ -14,11 +14,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { CONFIG_DIR } from "./paths.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONFIG_FILE = path.join(__dirname, "environments.local.json");
-const CACHE_FILE = path.join(__dirname, "environments.cache.local.json");
-const CHOICE_FILE = path.join(__dirname, "environments.choice.local.json");
+const CONFIG_FILE = path.join(CONFIG_DIR, "environments.local.json");
+const CACHE_FILE = path.join(CONFIG_DIR, "environments.cache.local.json");
+const CHOICE_FILE = path.join(CONFIG_DIR, "environments.choice.local.json");
 
 // Stale-while-revalidate: a request older than this returns the cached list
 // at once and refreshes behind it, so nobody waits on an agent run.

@@ -24,11 +24,11 @@
   // has no way to read its own "target extension" implicitly (unlike
   // background.js/content.js, which run inside the extension and can omit
   // it) — Chrome requires the extension ID as an explicit first argument
-  // from a webpage context, or the call throws synchronously. Loaded
-  // unpacked from a fixed path, so the ID stays stable across reloads; if
-  // this extension is ever reinstalled/moved, grab the new ID from
-  // chrome://extensions and update this constant.
-  const EXTENSION_ID = "nepaeffdlkbpoonjpnagomchcfglfana";
+  // from a webpage context, or the call throws synchronously. The ID is
+  // fixed by the "key" in extension/manifest.json, so it is the same on
+  // every install, whatever folder the extension is loaded from. Change the
+  // key and this constant together, never one alone.
+  const EXTENSION_ID = "kchppglignbbknfbelfmfghchabkcdha";
 
   let history = [];
   let pointer = -1;

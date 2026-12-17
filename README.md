@@ -52,6 +52,17 @@ and opens Chrome + Finder to the extension folder for the last step:
 2. Click **Load unpacked**.
 3. Pick the folder that's already highlighted in Finder.
 
+The extension's ID is fixed by a key in its manifest, so it is the same
+on every machine and from any folder.
+
+### Running the server without the background agent
+
+`node server/start.mjs` starts the server only if it isn't already
+running, installing its packages on first use. Add `--data <folder>` (or
+set `PAGE_BENDER_DATA`) to keep mocks, design systems and settings
+outside the code folder. Run from a git checkout without either, they
+stay in the checkout as before.
+
 ### Updating
 
 ```

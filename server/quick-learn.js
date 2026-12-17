@@ -53,11 +53,11 @@ function navItems(snap) {
 
 // Starts a quick learn for a product unless one is running or already done
 // today. `call(route, body)` reaches the server's own agent routes.
-export function startQuickLearn({ product, host, pageUrl, repoRoot, mocksDir, call, workerReady }) {
+export function startQuickLearn({ product, host, pageUrl, repoRoot, dsRoot, mocksDir, call, workerReady }) {
   const current = runs.get(product);
   if (current && current.status === "running") return current;
   const date = new Date().toISOString().slice(0, 10);
-  const dsDir = path.join(repoRoot, "design-systems", product, `${date}-quick`);
+  const dsDir = path.join(dsRoot || path.join(repoRoot, "design-systems"), product, `${date}-quick`);
   if (current && current.status === "done" && current.dsDir === dsDir) return current;
 
   const state = { product, status: "running", done: 0, total: PAGES, step: "opening the product", dsDir, startedAt: Date.now(), error: null, pages: [] };

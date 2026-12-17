@@ -27,13 +27,12 @@ import { designSystemParts } from "./ds-parts.js";
 import { detectLibraries, pageParts, tokenSummary } from "./page-ds.js";
 import { designMdFor } from "./design-md.js";
 import { buildHandoffZip, standaloneMock } from "./handoff.js";
+import { REPO_ROOT, MOCKS_DIR, DS_ROOT, CONFIG_DIR } from "./paths.js";
 import { findEnvironment, rememberChoice, readConfig as readEnvironmentsConfig, refreshList as refreshEnvironmentList } from "./environments.js";
 
 const PORT = 8790;
 const HOST = "127.0.0.1";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.join(__dirname, "..");
-const MOCKS_DIR = path.join(__dirname, "..", "mocks");
 const PUBLIC_DIR = path.join(__dirname, "public");
 fs.mkdirSync(MOCKS_DIR, { recursive: true });
 
@@ -479,7 +478,7 @@ async function handleAgentDrive(req, res) {
 // from a local, gitignored file so the public repo never names an internal
 // host; the extension holds their fingerprints as its own, second check. Any
 // whole "non-prod" host label is allowed too, as for driving.
-const FETCH_HOSTS_FILE = path.join(__dirname, "fetch-hosts.local.json");
+const FETCH_HOSTS_FILE = path.join(CONFIG_DIR, "fetch-hosts.local.json");
 const FETCH_MAX_BATCH = 500;
 
 function readFetchHosts() {
@@ -1357,7 +1356,6 @@ async function handleEnvironmentChoose(req, res) {
 //
 // Folders live in design-systems/<product>/<YYYY-MM-DD>[-quick]/ (gitignored,
 // local only). A full one has a catalog.html; a quick learn does not.
-const DS_ROOT = path.join(REPO_ROOT, "design-systems");
 const DS_FRESH_DAYS = 30;
 const SKILL_FILE = path.join(REPO_ROOT, "skills", "page-bender-mocker", "SKILL.md");
 const QUESTION_FILE = "question.json";
@@ -1430,6 +1428,7 @@ function startQuickLearnFor(found) {
     host: found.pick.host,
     pageUrl: null,
     repoRoot: REPO_ROOT,
+    dsRoot: DS_ROOT,
     mocksDir: MOCKS_DIR,
     call: selfCall,
     workerReady: () => Date.now() - agentLastPollAt < AGENT_WORKER_STALE_MS,
