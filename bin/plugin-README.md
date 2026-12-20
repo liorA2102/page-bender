@@ -11,7 +11,11 @@ you watch, and hands you a zip a developer can build from.
 
 ## Install
 
-1. In Claude, install the **page-bender** plugin from the team's marketplace.
+1. In Claude Code, install the **page-bender** plugin from the team's marketplace:
+
+   ```
+   /plugin install page-bender@{{MARKETPLACE}}
+   ```
 2. Say **"set up Page Bender"**. Claude starts Page Bender (the first time takes about a minute)
    and asks for your team once.
 3. Claude then shows you where the Chrome extension is. In Chrome, open `chrome://extensions`,
