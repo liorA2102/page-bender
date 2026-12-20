@@ -164,7 +164,7 @@ export function designSystemParts(dsDir, components) {
 
 // Top-level rules by brace depth, respecting strings and comments (same as
 // agent/ds-mock-kit.py's top_rules).
-function topRules(css) {
+export function topRules(css) {
   const out = [];
   let depth = 0;
   let start = 0;
@@ -194,7 +194,7 @@ function topRules(css) {
   return out.filter(Boolean);
 }
 
-const selectorClasses = (sel) => new Set([...sel.replace(/\\/g, "").matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map((m) => m[1]));
+export const selectorClasses = (sel) => new Set([...sel.replace(/\\/g, "").matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map((m) => m[1]));
 
 function parsedRules(file) {
   if (rulesCache.has(file)) return rulesCache.get(file);

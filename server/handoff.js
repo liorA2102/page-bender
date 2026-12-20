@@ -1,13 +1,15 @@
 // The handoff: what a user downloads once a mock is ready to share. A zip
 // with the mock as one standalone HTML file, CHANGES.md (what changed
-// against the captured page), DESIGN.md (the product's design rules) and a
-// README saying what it all is.
+// against the captured page), DESIGN.md (the product's design rules),
+// components/ (each new or changed component's HTML and CSS, see
+// components.js) and a README saying what it all is.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { screensIn } from "./outline.js";
+import { changedComponents, componentsIndex } from "./components.js";
 
 const execFileP = promisify(execFile);
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|ico|avif)(\?|#|$)/i;
@@ -72,7 +74,7 @@ export async function standaloneMock(html) {
   return { html: withImages, images: { found, embedded, failed } };
 }
 
-function readme({ meta, name, screens, images, kind }) {
+function readme({ meta, name, screens, images, kind, components }) {
   const lines = [
     `# ${name}`,
     "",
@@ -85,8 +87,9 @@ function readme({ meta, name, screens, images, kind }) {
     "| `mock.html` | The prototype. Double-click to open it in a browser. |",
     "| `CHANGES.md` | What changed against the captured page, for whoever builds it for real. |",
     `| \`DESIGN.md\` | The product's design rules: library, tokens, components and layout (${kind}). Give it to your coding agent along with CHANGES.md. |`,
-    "",
   ];
+  if (components) lines.push(`| \`components/\` | Code for each of the ${components} new or changed component${components === 1 ? "" : "s"}: its HTML and exactly the CSS that styles it, with the product's real class names. Start at \`components/index.md\`. |`);
+  lines.push("");
   if (screens.length > 1) {
     lines.push("## Screens", "", "The mock opens on the first screen. The product's own navigation switches between them:", "");
     for (const s of screens) lines.push(`- ${s}`);
@@ -100,10 +103,12 @@ function readme({ meta, name, screens, images, kind }) {
   return lines.join("\n");
 }
 
-// Writes the four files into a temporary folder and zips them (macOS ships
+// Writes the files into a temporary folder and zips them (macOS ships
 // /usr/bin/zip, and Page Bender's setup is macOS only).
 export async function buildHandoffZip({ dir, meta, html, changesMd, designMd, baseName }) {
   const { html: mock, images } = await standaloneMock(html);
+  let components = [];
+  try { components = changedComponents(fs.readFileSync(path.join(dir, "original.html"), "utf8"), html); } catch (err) { console.warn(`[handoff] components: ${err.message}`); }
   const screens = screensIn(mock);
   const name = meta.title || baseName;
   const kind = /learned design system/.test(designMd) ? "from the product's learned design system" : "read from the captured page";
@@ -113,8 +118,18 @@ export async function buildHandoffZip({ dir, meta, html, changesMd, designMd, ba
   fs.writeFileSync(path.join(folder, "mock.html"), mock);
   fs.writeFileSync(path.join(folder, "CHANGES.md"), changesMd);
   fs.writeFileSync(path.join(folder, "DESIGN.md"), designMd);
-  fs.writeFileSync(path.join(folder, "README.md"), readme({ meta, name, screens, images, kind }));
+  fs.writeFileSync(path.join(folder, "README.md"), readme({ meta, name, screens, images, kind, components: components.length }));
+  if (components.length) {
+    const cdir = path.join(folder, "components");
+    fs.mkdirSync(cdir);
+    fs.writeFileSync(path.join(cdir, "index.md"), componentsIndex(components));
+    for (const c of components) {
+      fs.writeFileSync(path.join(cdir, `${c.file}.html`), `${c.html}\n`);
+      fs.writeFileSync(path.join(cdir, `${c.file}.css`), `${c.css}\n`);
+      if (c.before) fs.writeFileSync(path.join(cdir, `${c.file}.before.html`), `${c.before}\n`);
+    }
+  }
   const zipPath = path.join(tmp, `${baseName}.zip`);
   await execFileP("zip", ["-r", "-q", zipPath, baseName], { cwd: tmp });
-  return { zipPath, tmp, images };
+  return { zipPath, tmp, images, components: components.length };
 }

@@ -1,6 +1,6 @@
 {
   "name": "page-bender",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Mock new features on a real product page from Claude. Page Bender captures a live page from a non-prod copy into an editable mock, Claude edits it in the product's own design language while you watch in Claude's browser, and the handoff zip carries the mock, what changed and the design rules. Needs the Page Bender Chrome extension: after installing, ask Claude to set up Page Bender.",
   "author": {
     "name": "lior-avidar"

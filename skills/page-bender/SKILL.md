@@ -55,7 +55,10 @@ directly in the mock's HTML file.
    1. Write `CHANGES.md` into the mock's folder (`changesFile` from `mock_context`): one bullet
       per change, what it is and where, with real class names. Written for whoever builds it.
    2. Call `export_handoff`. It writes the handoff zip and the standalone mock HTML into
-      `~/Downloads` (or a folder the user names).
+      `~/Downloads` (or a folder the user names). The zip also carries `components/`: every new
+      or changed component's HTML and exactly the CSS that styles it, found by comparing the mock
+      with its capture. Its `index.md` flags classes no rule on the page styles: fix those in the
+      mock first if they were meant to be styled.
    3. Publish the standalone HTML as a private artifact, then give the user the link and the
       zip's path. The artifact starts private: the user decides who sees it.
    4. Before publishing, say in one line that captures can hold real data from the product (names,

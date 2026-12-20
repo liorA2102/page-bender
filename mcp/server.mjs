@@ -149,7 +149,7 @@ const TOOLS = [
   },
   {
     name: "export_handoff",
-    description: "Export a finished mock. Writes the handoff zip (mock.html, CHANGES.md, DESIGN.md, README) and the standalone mock HTML into a folder (default ~/Downloads). Write CHANGES.md into the mock's folder first (its path is in mock_context), describing what changed for whoever builds it; without it the zip carries the raw diff.",
+    description: "Export a finished mock. Writes the handoff zip (mock.html, CHANGES.md, DESIGN.md, components/ with each new or changed component's HTML and exact CSS, README) and the standalone mock HTML into a folder (default ~/Downloads). Write CHANGES.md into the mock's folder first (its path is in mock_context), describing what changed for whoever builds it; without it the zip carries the raw diff.",
     inputSchema: {
       type: "object",
       properties: { slug: { type: "string" }, folder: { type: "string", description: "Where to write the files; default ~/Downloads" } },
