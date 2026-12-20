@@ -62,9 +62,15 @@ function extensionDir() {
 const TOOLS = [
   {
     name: "setup",
-    description: "Start Page Bender and check it is ready: the local server, and the Chrome extension that captures and drives pages. Call this first in any Page Bender session. When the extension is missing or out of date, the answer says exactly what the user has to do in Chrome.",
-    inputSchema: { type: "object", properties: {} },
-    async run() {
+    description: "Start Page Bender and check it is ready: the local server, and the Chrome extension that captures and drives pages. Call this first in any Page Bender session. When the extension is missing or out of date, the answer says exactly what the user has to do in Chrome. Also keeps who the user is and their team, used to pick copies they or their team own first: when the answer's personal settings are missing, call setup again with `me` (the user's work email or its name part) and `team` (ask the user for their team once).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        me: { type: "string", description: "The user's work email, or the part before the @" },
+        team: { type: "string", description: "The user's team, as the environment service names it" },
+      },
+    },
+    async run({ me, team } = {}) {
       const server = ensureServer();
       if (!server.ok) return { ready: false, server };
       const health = await call("/agent/health");
@@ -74,12 +80,17 @@ const TOOLS = [
         : health.extensionVersion !== health.expectedVersion
           ? { state: "out-of-date", running: health.extensionVersion, expected: health.expectedVersion, todo: `In chrome://extensions press reload on Page Bender (it loads from ${dir}).` }
           : { state: "ready", version: health.extensionVersion };
-      return { ready: extension.state === "ready", server: { url: server.url, version: server.version, started: server.started }, extension };
+      const personal = me || team
+        ? await call("/settings/personal", { me, team })
+        : await call("/settings/personal");
+      const settings = { me: personal.me || null, team: personal.team || null, productsKnown: personal.productsKnown };
+      if (!settings.me || !settings.team) settings.todo = "Call setup again with me and team so copies the user or their team own are picked first.";
+      return { ready: extension.state === "ready", server: { url: server.url, version: server.version, started: server.started }, extension, settings };
     },
   },
   {
     name: "find_copy",
-    description: "Find a running, signed-in non-prod copy of a product to capture from. Page Bender only picks a copy that is already up; it never creates or changes one. The list of copies comes from the team's environment service: when the answer's service status is needs-list, call the list tool it names (through the MCP gateway) and call find_copy again with that tool's result in `environments`, as it came. Copies come and go daily, so pass a fresh list every time. Give `product` (a key from the config) or `page_url` (any page of the product, prod or non-prod).",
+    description: "Find a running, signed-in non-prod copy of a product to capture from. Page Bender only picks a copy that is already up; it never creates or changes one. The list of copies comes from the team's environment service: when the answer's service status is needs-list, call the list tool it names (through the MCP gateway, which can add a short suffix to the name: search your tools for it) and call find_copy again with that tool's result in `environments`, as it came. Copies come and go daily, so pass a fresh list every time. Give `product` (a key from the config) or `page_url` (any page of the product, prod or non-prod).",
     inputSchema: {
       type: "object",
       properties: {

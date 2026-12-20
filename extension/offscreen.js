@@ -22,6 +22,18 @@ let running = false;
 // Longer than any single drive or capture should take (a settle caps at 15s,
 // a page load at 20s), shorter than the server's own wait.
 const SW_JOB_CEILING_MS = 100000;
+// Every call to the server has a deadline. The poll is held open by the
+// server for up to 20s, so 35s means the server is gone or stuck. Without a
+// deadline a call that never settled (the server stopped or was replaced
+// mid-request) kept this loop waiting forever, and the once-a-minute kick from
+// the service worker was ignored because the loop counted as running.
+const POLL_DEADLINE_MS = 35000;
+const RESULT_DEADLINE_MS = 15000;
+function serverFetch(url, init, ms) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { ...init, signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -127,11 +139,11 @@ async function runJob(job) {
   } catch (err) {
     result = { ok: false, error: `${job.kind === "fetch" ? "fetch job crashed" : "service worker unreachable"}: ${err.message}` };
   }
-  await fetch(`${SERVER}/agent/result`, {
+  await serverFetch(`${SERVER}/agent/result`, {
     method: "POST",
     headers: { ...HEADERS, "Content-Type": "application/json" },
     body: JSON.stringify({ id: job.id, ...(result || { ok: false, error: "empty result from service worker" }) }),
-  });
+  }, RESULT_DEADLINE_MS);
 }
 
 async function loop() {
@@ -144,7 +156,7 @@ async function loop() {
         // The running version rides along, so /agent/health can say which
         // build is actually loaded; "is the reload in effect?" was otherwise
         // a guess.
-        res = await fetch(`${SERVER}/agent/next`, { headers: { ...HEADERS, "X-Page-Bender-Version": await extensionVersion() } });
+        res = await serverFetch(`${SERVER}/agent/next`, { headers: { ...HEADERS, "X-Page-Bender-Version": await extensionVersion() } }, POLL_DEADLINE_MS);
       } catch (err) {
         // Server not running (or restarting after an update). Back off and
         // retry rather than exit, so it recovers by itself. Logged, because

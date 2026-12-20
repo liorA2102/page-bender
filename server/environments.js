@@ -7,17 +7,22 @@
 // short run of the user's Claude Code setup. Either way it reuses the sign-in
 // Claude Code already holds and no token lives here.
 //
-// Everything that names an internal host or service lives in
-// environments.local.json (gitignored; see environments.example.json),
-// because this repo is public.
+// Everything that names an internal host or service lives outside this
+// public repo, in two parts: the product facts (the list tool, each
+// product's hosts) ship with the team's marketplace copy of the plugin as
+// config/products.json, and each person's own part (who they are, their
+// team, used to rank copies) lives in environments.local.json in their data
+// folder. A git checkout can keep all of it in environments.local.json
+// (gitignored; see environments.example.json).
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_DIR } from "./paths.js";
+import { CONFIG_DIR, REPO_ROOT } from "./paths.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(CONFIG_DIR, "environments.local.json");
+const SHIPPED_FILE = path.join(REPO_ROOT, "config", "products.json");
 const CACHE_FILE = path.join(CONFIG_DIR, "environments.cache.local.json");
 const CHOICE_FILE = path.join(CONFIG_DIR, "environments.choice.local.json");
 
@@ -27,12 +32,27 @@ const LIST_MAX_AGE_MS = 5 * 60 * 1000;
 const MIN_TIME_LEFT_MS = 2 * 60 * 60 * 1000;
 const ANSWER_TIMEOUT_MS = 6000;
 
+// The shipped product facts, with the person's own settings over them.
 export function readConfig() {
-  try {
-    return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
-  } catch {
-    return null;
-  }
+  const shipped = readJson(SHIPPED_FILE, null);
+  const own = readJson(CONFIG_FILE, null);
+  if (!shipped && !own) return null;
+  return { ...(shipped || {}), ...(own || {}), products: { ...(shipped?.products || {}), ...(own?.products || {}) } };
+}
+
+// Who the person is and their team: copies they or their team own are
+// picked first. Kept in their data folder, never shipped.
+export function personalSettings() {
+  const c = readJson(CONFIG_FILE, {}) || {};
+  return { me: c.me || null, team: c.team || null };
+}
+
+export function savePersonalSettings({ me, team }) {
+  const c = readJson(CONFIG_FILE, {}) || {};
+  if (me) c.me = String(me).split("@")[0].trim().toLowerCase();
+  if (team) c.team = String(team).trim().toLowerCase();
+  writeJson(CONFIG_FILE, c);
+  return { me: c.me || null, team: c.team || null };
 }
 
 function readJson(file, fallback) {

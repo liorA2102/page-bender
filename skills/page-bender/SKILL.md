@@ -13,6 +13,8 @@ directly in the mock's HTML file.
 
 1. **Set up.** Call `setup`. If `ready` is false, give the user its `todo` in one line (load or
    reload the extension in Chrome) and wait for them. Don't go on without a ready extension.
+   If `settings.todo` is there, call `setup` again with `me` (the user's work email, which you
+   usually know) and `team` (ask the user once, in one short question). This happens once.
 
 2. **Reuse or capture.** Call `list_captures` with a word from the page (its title or path). If
    the page is already there, ask in one question: use that capture (say its date, and whether it

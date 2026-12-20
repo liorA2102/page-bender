@@ -23,7 +23,7 @@ import { detectLibraries, pageParts, tokenSummary } from "./page-ds.js";
 import { designMdFor } from "./design-md.js";
 import { buildHandoffZip, standaloneMock } from "./handoff.js";
 import { REPO_ROOT, MOCKS_DIR, DS_ROOT, CONFIG_DIR } from "./paths.js";
-import { acceptList, setListFetcher, findEnvironment, rememberChoice, readConfig as readEnvironmentsConfig, refreshList as refreshEnvironmentList } from "./environments.js";
+import { acceptList, setListFetcher, findEnvironment, rememberChoice, readConfig as readEnvironmentsConfig, refreshList as refreshEnvironmentList, personalSettings, savePersonalSettings } from "./environments.js";
 
 const PORT = 8790;
 const HOST = "127.0.0.1";
@@ -1208,6 +1208,14 @@ const server = http.createServer((req, res) => {
       const r = acceptList(JSON.parse(raw || "null"));
       sendJson(res, r.ok ? 200 : 400, r);
     }).catch((err) => sendJson(res, 400, { ok: false, error: err.message }));
+  }
+  if (url.pathname === "/settings/personal") {
+    if (!agentHeaderOk(req, res)) return;
+    if (req.method === "GET") return sendJson(res, 200, { ok: true, ...personalSettings(), productsKnown: Object.keys(readEnvironmentsConfig()?.products || {}) });
+    if (req.method === "POST") {
+      return readBody(req).then((raw) => sendJson(res, 200, { ok: true, ...savePersonalSettings(JSON.parse(raw || "{}")) }))
+        .catch((err) => sendJson(res, 400, { ok: false, error: err.message }));
+    }
   }
   if (req.method === "POST" && url.pathname === "/environments/choose") {
     return handleEnvironmentChoose(req, res).catch((err) => sendJson(res, 500, { ok: false, error: err.message }));

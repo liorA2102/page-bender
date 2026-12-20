@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Page Bender",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuZe8bobe03uW7y6RKC5sgIKRhvb1TXqoJI1hrzZGdZE5zMHwxDLeyOjzpBjyLyCav5MA30r6vlnHXoFfZqars8emnukjcx1GecBnIMguvBOg5lPHlrmnmd9W7d4UM6+4ZkTwoBC5TpgLvc24wcGzHiP/kUkvXUu5n9Kc9N7VQldKkg39/3fTxINaoq319jQ5v8G9rrcoNvrO5rOmffEN+aDmR1DVEyaBEAm4UnN5nXP8RtmwZQ4OOpA9dfHsefRwzmFdaY5z5qRk9MNIFWxx/blEGhpue4Thyemuv3aJmDJIZV2AXDolpZfF5RMzCPMJV1DHWI94SZ18q1yFZis+eQIDAQAB",
   "description": "Capture a live page once into a standalone HTML mock, then prototype over it with Claude.",
   "action": {
