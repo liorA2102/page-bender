@@ -550,7 +550,7 @@ function mockVersion(dir) {
 }
 
 function injectLive(html, slug, dir) {
-  const script = `<script>window.__PM_SLUG=${JSON.stringify(slug)};window.__PM_VERSION=${JSON.stringify(mockVersion(dir))};document.currentScript.remove();</script>\n<script src="/mock-live.js"></script>\n`;
+  const script = `<script>window.__PM_SLUG=${JSON.stringify(slug)};window.__PM_VIEWKEY=${JSON.stringify(gate.viewKey(slug))};window.__PM_VERSION=${JSON.stringify(mockVersion(dir))};document.currentScript.remove();</script>\n<script src="/mock-live.js"></script>\n`;
   if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${script}</body>`);
   return html + script;
 }
@@ -573,7 +573,10 @@ function serveStatic(req, res, urlPath, live = false) {
   fs.readFile(filePath, "utf8", (err, data) => {
     if (err) return notFound(res);
     if (relName === WORKING_FILE) data = live ? injectLive(data, slug, dir) : injectToolbar(data, slug);
-    res.writeHead(200, { "Content-Type": MIME[path.extname(filePath)] || "application/octet-stream", ...(live ? { "Cache-Control": "no-store" } : {}) });
+    // The live view runs in a sandbox with no same-origin rights: its scripts
+    // have no cookie, so they cannot call any of this server's routes (the one
+    // exception is the keyed version check below).
+    res.writeHead(200, { "Content-Type": MIME[path.extname(filePath)] || "application/octet-stream", ...(live && relName === WORKING_FILE ? { "Cache-Control": "no-store", "Content-Security-Policy": "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox" } : live ? { "Cache-Control": "no-store" } : {}) });
     res.end(data);
   });
 }
@@ -1064,6 +1067,21 @@ function sendJson(res, status, obj) {
 const server = http.createServer((req, res) => {
   req.on("error", (err) => console.warn("[server] request error:", err.message));
   res.on("error", (err) => console.warn("[server] response error:", err.message));
+
+  // 0. The sandboxed live view asks one question, "did this mock change?",
+  // with a key that works for that mock and that route only. It has an opaque
+  // origin, so the Origin rule below would refuse it.
+  if (req.method === "GET" && req.headers.host === `${HOST}:${PORT}` && req.url.startsWith("/mock-version?")) {
+    try {
+      const u = new URL(req.url, `http://${HOST}:${PORT}`);
+      const slug = u.searchParams.get("slug");
+      if (u.pathname === "/mock-version" && gate.viewKeyOk(slug, u.searchParams.get("k"))) {
+        const dir = resolveProjectDir(slug);
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+        return res.end(JSON.stringify({ ok: true, version: mockVersion(dir) }));
+      }
+    } catch { /* fall through to the normal gate */ }
+  }
 
   // 1. Host and Origin, before anything else, for every method and route.
   const where = gate.origin(req);

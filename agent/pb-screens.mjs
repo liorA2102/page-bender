@@ -39,6 +39,7 @@ let html = fs.readFileSync(file, "utf8");
 // Escapes for a quoted attribute. Screen names and class names come from the
 // captured page (its own <h1>, its own classes), so they are untrusted.
 const ATTR_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const styleText = (c) => String(c).replace(/<(?=\/?\s*(?:style|script)|!--)/gi, "\\3c ");
 const attr = (s) => String(s).replace(/[&<>"']/g, (c) => ATTR_ESC[c]);
 // The click handlers are fixed scripts that read what they need from data-pb-*
 // attributes on the same element. Nothing from the page is ever written into
@@ -163,7 +164,7 @@ if (cmd === "outline") {
     if (html.includes(`data-pb-part="${name}"`)) { process.stdout.write(`${name}: already added\n`); continue; }
     const css = partCss(part, pageStyles(html));
     if (!css) { process.stdout.write(`${name}: this page already styles it\n`); continue; }
-    const block = `<style data-pb-part="${attr(name)}">\n${css}\n</style>`;
+    const block = `<style data-pb-part="${attr(name)}">\n${styleText(css)}\n</style>`;
     const at = html.search(/<\/head>/i);
     html = at >= 0 ? html.slice(0, at) + block + html.slice(at) : block + html;
     process.stdout.write(`${name}: added ${css.length} characters of its CSS\n`);
@@ -185,7 +186,7 @@ if (cmd === "outline") {
   const main = findLandmark(html, "main");
   html = html.slice(0, main.closeStart) + `<section data-pb-screen="${attr(name)}" hidden>${markup}</section>` + html.slice(main.closeStart);
   if (css) {
-    const block = `<style data-pb-screen-css="${attr(name)}">\n${css}\n</style>`;
+    const block = `<style data-pb-screen-css="${attr(name)}">\n${styleText(css)}\n</style>`;
     const at = html.search(/<\/head>/i);
     html = at >= 0 ? html.slice(0, at) + block + html.slice(at) : block + html;
   }

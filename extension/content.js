@@ -342,15 +342,22 @@
     return ownFontDataUri;
   }
 
+  // Copied page CSS goes inside a <style> block. Its text must never be able
+  // to close that block (or open a script) whatever the page put in it, so
+  // every "<" that begins </style, <style, <script or <!-- becomes the CSS
+  // escape for "<": same meaning in a string or comment, but not markup.
+  function cssForStyleTag(css) {
+    return String(css).replace(/<(?=\/?\s*(?:style|script)|!--)/gi, "\\3c ");
+  }
+
   // ---------- cross-frame iframe baking ----------
   // An <iframe>'s rendered content lives in a separate document bakeNode's
   // DOM walk can never reach, cross-origin or not — same-origin policy
   // blocks contentDocument access, and even a same-origin iframe is still a
   // different document tree entirely. The actual fix: content.js is
   // injected into every frame of the tab, not just the top one (see
-  // background.js), and frames talk to each other via postMessage, which —
-  // unlike direct DOM/CSSOM access — was designed from day one to work
-  // across origins. Each frame bakes ITSELF the exact same way the top
+  // background.js), and the frames are reached through the extension's own
+  // messaging, which — unlike direct DOM/CSSOM access — works across origins. Each frame bakes ITSELF the exact same way the top
   // frame bakes the whole page, then hands the resulting HTML back up to
   // whichever frame asked, recursively (an iframe-within-an-iframe replies
   // to its own parent the same way). Observed live on AppsFlyer's login
@@ -358,41 +365,21 @@
   // different-origin <iframe> pointing at a real page — it already renders
   // fine live (network- and origin-dependent), it just wasn't part of the
   // frozen/offline snapshot before this.
-  // Both messages are checked on both sides. A frame answers only its own
-  // parent, and answers to that parent's origin, never "*". The frame that
-  // asked accepts an answer only from the exact window it asked, and only
-  // with the random id it made up for that one request.
-  const pendingBakeRequests = new Map(); // requestId -> { win, resolve(html|null) }
-
-  function newRequestId() {
-    const bytes = new Uint8Array(16);
-    crypto.getRandomValues(bytes);
-    return `pbx-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
-  }
-
-  window.addEventListener("message", (e) => {
-    const data = e.data;
-    if (!data || typeof data !== "object") return;
-    if (data.type === "PBX_BAKE_REQUEST") {
-      // Only our own parent frame may ask. A request from anywhere else (a
-      // sibling frame, a page that opened us) is ignored.
-      if (e.source !== window.parent || window.parent === window || typeof data.requestId !== "string") return;
-      // A frame with an opaque origin reports "null": there is nothing safe to reply to.
-      if (!e.origin || e.origin === "null") return;
-      const reply = (body) => e.source.postMessage({ type: "PBX_BAKE_RESPONSE", requestId: data.requestId, ...body }, e.origin);
-      // always root at OUR document.body; this has nothing to do with the top
-      // frame's own section-select state.
-      captureBakedHtml(document.body)
-        .then(({ html }) => reply({ html }))
-        .catch((err) => reply({ error: String((err && err.message) || err) }));
-      return;
-    }
-    if (data.type === "PBX_BAKE_RESPONSE") {
-      const pending = typeof data.requestId === "string" ? pendingBakeRequests.get(data.requestId) : null;
-      if (!pending || e.source !== pending.win) return;
-      pendingBakeRequests.delete(data.requestId);
-      pending.resolve(data.error || typeof data.html !== "string" ? null : data.html);
-    }
+  // Frames are asked only through the extension's own messaging, never
+  // through window.postMessage, which any web page can send and read. The
+  // frame that wants a child baked asks the background worker (PM_BAKE_FRAME);
+  // the worker finds that child among the tab's frames and asks it directly
+  // (PBX_BAKE_FRAME). Chrome only delivers those messages from this
+  // extension, so a page script can neither ask for a capture nor see one.
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || msg.type !== "PBX_BAKE_FRAME" || sender.id !== chrome.runtime.id) return;
+    if (window.parent === window) return; // only a child frame is ever asked
+    // always root at OUR document.body; this has nothing to do with the top
+    // frame's own section-select state.
+    captureBakedHtml(document.body)
+      .then(({ html }) => sendResponse({ html }))
+      .catch((err) => sendResponse({ error: String((err && err.message) || err) }));
+    return true;
   });
 
   // Resolves to the iframe's own baked HTML, or null on timeout/failure —
@@ -401,15 +388,19 @@
   // had before any of this existed.
   function requestFrameBake(iframeEl, timeoutMs = 6000) {
     return new Promise((resolve) => {
-      const win = iframeEl.contentWindow;
-      if (!win) { resolve(null); return; }
-      const requestId = newRequestId();
-      const timer = setTimeout(() => { pendingBakeRequests.delete(requestId); resolve(null); }, timeoutMs);
-      pendingBakeRequests.set(requestId, { win, resolve: (html) => { clearTimeout(timer); resolve(html); } });
-      // The request carries only the random id, nothing secret, so "*" is
-      // fine here: an iframe that redirected to another origin must still be
-      // reachable. What it sends back is what is checked.
-      win.postMessage({ type: "PBX_BAKE_REQUEST", requestId }, "*");
+      const src = iframeEl.src;
+      if (!src || !/^https?:/i.test(src)) { resolve(null); return; }
+      // Which of this document's iframes with the same address this one is.
+      const same = [...document.querySelectorAll("iframe")].filter((f) => f.src === src);
+      const nth = same.indexOf(iframeEl);
+      const timer = setTimeout(() => resolve(null), timeoutMs);
+      try {
+        chrome.runtime.sendMessage({ type: "PM_BAKE_FRAME", src, nth: Math.max(0, nth) }, (res) => {
+          clearTimeout(timer);
+          void chrome.runtime.lastError;
+          resolve(res && res.ok && typeof res.html === "string" ? res.html : null);
+        });
+      } catch { clearTimeout(timer); resolve(null); }
     });
   }
 
@@ -827,9 +818,9 @@
     const { css: rawCss, skippedSheets } = await captureRealStylesheets();
     const absolutizedCss = absolutizeCssUrls(rawCss);
     const { css: finalCss, diagnostics: fontDiag } = await embedFontFaces(absolutizedCss);
-    const styleBlock = finalCss ? `<style>${finalCss}</style>\n` : "";
+    const styleBlock = finalCss ? `<style>${cssForStyleTag(finalCss)}</style>\n` : "";
     if (stageCss && opts.keepAncestors) stageCss += "\n.pbx-ancestor { display: contents !important; }\n";
-    const stageStyleBlock = stageCss ? `<style>${stageCss}</style>\n` : "";
+    const stageStyleBlock = stageCss ? `<style>${cssForStyleTag(stageCss)}</style>\n` : "";
     const fontDiagnostics = { ...fontDiag, sheetsSkippedCrossOrigin: skippedSheets };
     // documentElement's own attributes (class, lang, dir, data-*, ...) — NOT
     // covered by bakeNode, which only ever walks document.body downward.

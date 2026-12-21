@@ -43,6 +43,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, ...data });
         return;
       }
+      if (msg.type === "PM_BAKE_FRAME") {
+        // A frame asks for one of its child iframes to be baked. Only this
+        // extension's own content scripts reach here; the page itself cannot.
+        if (!sender.tab || sender.tab.id == null || typeof msg.src !== "string") throw new Error("no source tab");
+        const frames = (await chrome.webNavigation.getAllFrames({ tabId: sender.tab.id })) || [];
+        const kids = frames.filter((f) => f.parentFrameId === sender.frameId && f.url === msg.src);
+        const kid = kids[Math.min(Number(msg.nth) || 0, kids.length - 1)];
+        if (!kid) { sendResponse({ ok: false }); return; }
+        const out = await chrome.tabs.sendMessage(sender.tab.id, { type: "PBX_BAKE_FRAME" }, { frameId: kid.frameId });
+        sendResponse(out && typeof out.html === "string" ? { ok: true, html: out.html } : { ok: false });
+        return;
+      }
       if (msg.type === "PM_OPEN_PREVIEW") {
         // The link opens the mock in a tab; the token in it is swapped for a
         // cookie by the server and dropped from the address.
@@ -524,7 +536,7 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
 // content.js checks window.top === window.self and only builds the visible
 // pill/section-select UI in the actual top frame; every other frame just
 // sits there silently able to bake itself on request (see content.js's
-// PBX_BAKE_REQUEST handling), which is what lets a captured page freeze an
+// PBX_BAKE_FRAME handling), which is what lets a captured page freeze an
 // iframe's content instead of leaving it as a live, network-dependent embed.
 chrome.action.onClicked.addListener((tab) => {
   chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });

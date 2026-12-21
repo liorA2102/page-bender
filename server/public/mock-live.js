@@ -7,6 +7,17 @@
   if (!slug) return;
   const KEY = `pb-live-scroll:${slug}`;
 
+  // The mock runs sandboxed (no storage, no cookies), so the scroll state
+  // rides in window.name, which survives a reload of the same tab.
+  const PREFIX = `${KEY}=`;
+  function stash(json) { window.name = PREFIX + json; }
+  function unstash() {
+    if (!String(window.name).startsWith(PREFIX)) return null;
+    const v = JSON.parse(String(window.name).slice(PREFIX.length));
+    window.name = "";
+    return v;
+  }
+
   // A short path to an element, stable across small edits elsewhere.
   function pathOf(el) {
     const parts = [];
@@ -25,14 +36,13 @@
     }
     // Which added screen is showing (pb-screens.mjs): a reload would go back to the first.
     const shown = [...document.querySelectorAll("[data-pb-screen]")].find((el) => !el.hidden);
-    sessionStorage.setItem(KEY, JSON.stringify({ x: scrollX, y: scrollY, panels, screen: shown ? shown.getAttribute("data-pb-screen") : null }));
+    stash(JSON.stringify({ x: scrollX, y: scrollY, panels, screen: shown ? shown.getAttribute("data-pb-screen") : null }));
   }
 
   function restoreScroll() {
     let s = null;
-    try { s = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch {}
+    try { s = unstash(); } catch {}
     if (!s) return;
-    sessionStorage.removeItem(KEY);
     const screens = document.querySelectorAll("[data-pb-screen]");
     if (s.screen && [...screens].some((el) => el.getAttribute("data-pb-screen") === s.screen)) {
       screens.forEach((el) => { el.hidden = el.getAttribute("data-pb-screen") !== s.screen; });
@@ -49,7 +59,7 @@
   let version = window.__PM_VERSION;
   async function poll() {
     try {
-      const r = await fetch(`/mock-version?slug=${encodeURIComponent(slug)}`, { cache: "no-store" });
+      const r = await fetch(`/mock-version?slug=${encodeURIComponent(slug)}&k=${encodeURIComponent(window.__PM_VIEWKEY || "")}`, { cache: "no-store" });
       const d = await r.json();
       if (d.version && version && d.version !== version) {
         saveScroll();

@@ -38,9 +38,10 @@
   // could end the declaration or load a resource.
   const cssVal = (v) => escHtml(/[;{}\\<>]|url\s*\(|expression\s*\(|@import/i.test(String(v)) ? "inherit" : v);
   // A link target from server data: only this server's own paths or https.
-  const safeHref = (u) => {
+  const safeHref = (u, escape = true) => {
     const s = String(u == null ? "" : u);
-    return escHtml(/^(\/(?!\/)|https:\/\/|#)/i.test(s) ? s : "#");
+    const ok = /^(\/(?!\/)|https:\/\/|#)/i.test(s) ? s : "#";
+    return escape ? escHtml(ok) : ok; // escaped for innerHTML, raw for link.href
   };
 
   let history = [];
@@ -1737,7 +1738,7 @@
     questionEl.textContent = q.question;
     if (q.boardUrl) {
       const link = document.createElement("a");
-      link.href = q.boardUrl;
+      link.href = safeHref(q.boardUrl, false);
       link.target = "_blank";
       link.rel = "noopener";
       link.textContent = "Open the concepts";

@@ -114,6 +114,14 @@ export function makeGate(token) {
       const mac = crypto.createHmac("sha256", token).update(`page-bender ${purpose} ${exp}`).digest("hex");
       return `${exp}.${mac}`;
     },
+    // What a sandboxed live view may hold: it proves only "may ask whether
+    // this one mock changed", nothing else, and cannot be used on any other route.
+    viewKey(slug) {
+      return crypto.createHmac("sha256", token).update(`page-bender live view ${slug}`).digest("hex");
+    },
+    viewKeyOk(slug, k) {
+      return typeof k === "string" && same(k, this.viewKey(slug));
+    },
     // A link to open in a browser.
     link(rawUrl) {
       return `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}t=${token}`;
