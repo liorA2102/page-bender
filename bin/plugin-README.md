@@ -11,10 +11,10 @@ you watch, and hands you a zip a developer can build from.
 
 ## Install
 
-1. In Claude Code, install the **page-bender** plugin from the team's marketplace:
+1. In Claude Code, install the **product-page-mock-builder** plugin from the team's marketplace:
 
    ```
-   /plugin install page-bender@{{MARKETPLACE}}
+   /plugin install product-page-mock-builder@{{MARKETPLACE}}
    ```
 2. Say **"set up Page Bender"**. Claude starts Page Bender (the first time takes about a minute)
    and asks for your team once.
@@ -34,8 +34,12 @@ Say what you want, for example **"mock a review queue on the CMS apps page"**.
 
 ## Good to know
 
-- Page Bender only opens test copies (hosts with `.non-prod.` in their name), and blocks every
+- Page Bender only opens the team's test copies (https hosts ending in `.non-prod.us-west-2.int.isappcloud.com`), and blocks every
   request that would save or change anything there.
 - Captures stay on your Mac, in `~/.page-bender`. They can hold real data from the product, so
   check a mock before you share it.
 - After the plugin updates, press reload on Page Bender in `chrome://extensions` when Claude asks.
+- The local server listens on this Mac only, and refuses any request that lacks its secret token
+  (made on first start in `~/.page-bender/token`, readable by you only) or that comes from a web
+  page. Links Claude gives you carry the token once and hand it to your browser as a cookie.
+- Page Bender never updates itself. New versions arrive through the marketplace.

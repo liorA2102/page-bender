@@ -16,8 +16,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ensureToken, TOKEN_HEADER, PORT } from "./auth.js";
 
-const PORT = 8790;
 const HEALTH_URL = `http://127.0.0.1:${PORT}/agent/health`;
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.join(SERVER_DIR, "..");
@@ -28,10 +28,15 @@ function done(ok, fields) {
 }
 
 // "up" is a Page Bender server; "other" is something else holding the port.
+// Every server route needs the token, so the probe sends it. A Page Bender
+// server that refuses it says so ("service": "page-bender"): it was started
+// with a different token and has to be restarted.
+const TOKEN = ensureToken();
 async function probe() {
   try {
-    const res = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(HEALTH_URL, { headers: { [TOKEN_HEADER]: TOKEN, "X-Page-Bender-Agent": "1" }, signal: AbortSignal.timeout(1500) });
     const body = await res.json().catch(() => null);
+    if (body && body.service === "page-bender" && !("expectedVersion" in body)) return { state: "wrong-token" };
     return body && "expectedVersion" in body ? { state: "up", health: body } : { state: "other" };
   } catch (err) {
     const code = err?.cause?.code;
@@ -49,6 +54,7 @@ function dataDir() {
 
 const first = await probe();
 if (first.state === "up") done(true, { started: false, url: `http://127.0.0.1:${PORT}`, version: first.health.expectedVersion });
+if (first.state === "wrong-token") done(false, { error: `A Page Bender server is running with a different token than ${"~/.page-bender/token"}. Quit it (its node process, or the launchd job com.aura.pagemock) and try again.` });
 if (first.state === "other") done(false, { error: `Port ${PORT} is taken by something that is not Page Bender. Free it and try again.` });
 
 if (!fs.existsSync(path.join(SERVER_DIR, "node_modules"))) {

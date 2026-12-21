@@ -203,6 +203,8 @@ const SIGN_IN_SCAN = 8;
 async function checkSignIn(product, host, fetchThroughBrowser) {
   const r = await fetchThroughBrowser(`https://${host}${product.authProbePath || "/"}`);
   if (!r || r.workerDown) return { signedIn: null, signInCheck: r && r.workerDown ? "worker-down" : "no-answer" };
+  // Redirects are not followed, so a redirect here is the copy sending an unsigned visitor to its sign-in.
+  if (r.redirected) return { signedIn: false, signInCheck: "redirected" };
   if (r.status === 401 || r.status === 403) return { signedIn: false };
   if (r.status > 0) return { signedIn: true };
   return { signedIn: null, signInCheck: "no-answer" };

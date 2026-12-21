@@ -3,8 +3,8 @@ mocks/*
 capture/*
 .DS_Store
 *.log
-# Hosts the agent fetch route may read; internal names, never published
-server/fetch-hosts.local.json
+# The server's secret token, copied in by setup
+extension/token.local.json
 # Extracted design systems hold real product captures; local only
 design-systems/*
 # One-click environment finder: internal hosts, cached list, remembered choice

@@ -8,16 +8,18 @@
 // the browser (through the extension), the captures and the exports.
 //
 // The limits live in the server and the extension, not here: driving only
-// non-prod hosts, every write request from a driven tab blocked.
+// the team's non-prod hosts, every write request from a driven tab blocked,
+// and every server route behind a secret token.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readToken, TOKEN_HEADER, PORT } from "../server/auth.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SERVER = "http://127.0.0.1:8790";
+const SERVER = `http://127.0.0.1:${PORT}`;
 const IS_CHECKOUT = fs.existsSync(path.join(ROOT, ".git"));
 // An installed plugin lives in a version-numbered folder an update replaces,
 // so the extension is loaded from a fixed copy instead (see setup).
@@ -25,17 +27,21 @@ const STABLE_EXTENSION_DIR = path.join(os.homedir(), ".page-bender", "extension"
 
 // ---------- calling the Page Bender server ----------
 
+// Every call carries the server's secret token (server/auth.js), read fresh
+// from its file so a server restarted with a new token still works.
+const auth = () => ({ "X-Page-Bender-Agent": "1", [TOKEN_HEADER]: readToken() || "" });
+
 async function call(route, body) {
   const init = body === undefined
-    ? { headers: { "X-Page-Bender-Agent": "1" } }
-    : { method: "POST", headers: { "X-Page-Bender-Agent": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    ? { headers: auth() }
+    : { method: "POST", headers: { ...auth(), "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const res = await fetch(`${SERVER}${route}`, init);
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status} with no JSON` }));
   return data;
 }
 
 async function download(route, file) {
-  const res = await fetch(`${SERVER}${route}`);
+  const res = await fetch(`${SERVER}${route}`, { headers: auth() });
   if (!res.ok) throw new Error(`${route} failed: HTTP ${res.status}`);
   fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
   return file;
@@ -51,10 +57,23 @@ function ensureServer() {
 }
 
 function extensionDir() {
-  if (IS_CHECKOUT) return path.join(ROOT, "extension");
+  if (IS_CHECKOUT) {
+    writeExtensionToken(path.join(ROOT, "extension"));
+    return path.join(ROOT, "extension");
+  }
   fs.rmSync(STABLE_EXTENSION_DIR, { recursive: true, force: true });
   fs.cpSync(path.join(ROOT, "extension"), STABLE_EXTENSION_DIR, { recursive: true });
+  writeExtensionToken(STABLE_EXTENSION_DIR);
   return STABLE_EXTENSION_DIR;
+}
+
+// The extension proves itself to the server with the token in
+// token.local.json beside its code (see extension/server-auth.js). It is
+// written on every setup, so the extension follows a replaced token.
+function writeExtensionToken(dir) {
+  const token = readToken();
+  if (!token) throw new Error("the server has not made its token yet");
+  fs.writeFileSync(path.join(dir, "token.local.json"), `${JSON.stringify({ token })}\n`, { mode: 0o600 });
 }
 
 // ---------- the tools ----------
@@ -118,7 +137,7 @@ const TOOLS = [
   },
   {
     name: "capture",
-    description: "Capture one or more pages into editable mocks. Each URL opens in a background tab of the user's Chrome (in a 'Page Bender' tab group), is frozen into a standalone copy, and the tab closes. Only https hosts with a whole .non-prod. label can be driven, and the user must already be signed in there. Returns each mock's slug, link and any gaps the capture found (fix those first, see mock_context).",
+    description: "Capture one or more pages into editable mocks. Each URL opens in a background tab of the user's Chrome (in a 'Page Bender' tab group), is frozen into a standalone copy, and the tab closes. Only https hosts ending in .non-prod.us-west-2.int.isappcloud.com can be driven, and the user must already be signed in there. Returns each mock's slug, link and any gaps the capture found (fix those first, see mock_context).",
     inputSchema: {
       type: "object",
       properties: { urls: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "Pages to capture" } },
@@ -203,7 +222,7 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "page-bender", version: JSON.parse(fs.readFileSync(path.join(ROOT, "extension", "manifest.json"), "utf8")).version },
+        serverInfo: { name: "product-page-mock-builder", version: JSON.parse(fs.readFileSync(path.join(ROOT, "extension", "manifest.json"), "utf8")).version },
       },
     });
   }

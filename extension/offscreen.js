@@ -14,9 +14,10 @@
 // where it has been verified to survive idling.
 
 const SERVER = "http://127.0.0.1:8790";
-// Custom header on every call. A webpage cannot send it cross-origin without a
-// CORS preflight, and the server never approves one for a web origin, so no
-// site you happen to have open can claim or answer these jobs.
+// Custom header on every call, plus the secret token (see server-auth.js). A
+// webpage cannot send either cross-origin without a CORS preflight, and the
+// server never approves one for a web origin, so no site you happen to have
+// open can claim or answer these jobs.
 const HEADERS = { "X-Page-Bender-Agent": "1" };
 let running = false;
 // Longer than any single drive or capture should take (a settle caps at 15s,
@@ -32,7 +33,7 @@ const RESULT_DEADLINE_MS = 15000;
 function serverFetch(url, init, ms) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
-  return fetch(url, { ...init, signal: ctl.signal }).finally(() => clearTimeout(timer));
+  return pbServerFetch(url, { ...init, signal: ctl.signal }).finally(() => clearTimeout(timer));
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -61,47 +62,22 @@ function extensionVersion() {
 // Bridge extension this mirrors. It is independent of Aura Bridge, which
 // keeps working on its own.
 //
-// Read only: GET, https, no custom headers. Two locks decide which hosts: the
-// server checks names from a local, gitignored file, and this side checks the
-// SHA-256 of the host name against the fingerprints below, so the public repo
-// never names an internal host. Any whole "non-prod" host label is allowed
-// too, the same rule the drive actions follow. Adding a host means adding its
-// name to server/fetch-hosts.local.json AND its fingerprint here
-// (printf %s <host> | shasum -a 256).
-const FETCH_HOST_FINGERPRINTS = new Set([
-  "fe9fad0ae109fff7982f2d7044e6091808ba1d89a8bd3a8c317b72107af7ae1f",
-  "86a0bbcf4324bf4e19867bf784ee35c64a327beb0f4bfd656064cff6710afeae",
-  "b63662e2393d2ee7c8bd5c6779a644088e035c21f00d12e9a9a576107c0816d0",
-  "b699177b8ebd4586fb1a20835cbf3687d95401f128a86dd641321007df834b75",
-]);
+// Read only: GET, https, no custom headers, and redirects are never followed
+// (a redirect could carry the user's sign-in to another host). Only the team's
+// non-prod hosts, by the rule in server-auth.js; the server checks it first
+// and this is the second check.
 const FETCH_TIMEOUT_MS = 30000; // per URL, so one stalled request cannot strand a batch
 const FETCH_GAP_MS = 80; // between URLs in a batch, to be polite to the host
 
-async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function fetchHostAllowed(rawUrl) {
-  let u;
-  try {
-    u = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  if (u.protocol !== "https:") return false;
-  const host = u.hostname.toLowerCase();
-  if (host.split(".").slice(0, -1).includes("non-prod")) return true;
-  return FETCH_HOST_FINGERPRINTS.has(await sha256Hex(host));
-}
-
 // Never throws and never hangs: one bad URL in a batch must not lose the rest.
 async function fetchOne(url) {
-  if (!(await fetchHostAllowed(url))) return { url, ok: false, error: "blocked by the extension's host check" };
+  if (!pbHostAllowed(url)) return { url, ok: false, error: `blocked by the extension's host check (${PB_HOST_RULE})` };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const r = await fetch(url, { method: "GET", credentials: "include", redirect: "follow", signal: ctl.signal });
+    const r = await fetch(url, { method: "GET", credentials: "include", redirect: "manual", signal: ctl.signal });
+    // "manual" hands back an opaque response for a redirect: report it, do not follow it.
+    if (r.type === "opaqueredirect") return { url, ok: false, status: 0, redirected: true, error: "the host redirected; redirects are not followed" };
     const body = await r.text();
     return { url, ok: r.ok, status: r.status, contentType: r.headers.get("content-type"), body, ...(r.ok ? {} : { error: `HTTP ${r.status}` }) };
   } catch (err) {

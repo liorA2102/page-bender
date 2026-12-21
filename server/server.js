@@ -13,8 +13,6 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { createTwoFilesPatch } from "diff";
 import { startQuickLearn, quickLearnState } from "./quick-learn.js";
 import { pageHeader, pageOutline, screensIn } from "./outline.js";
@@ -22,19 +20,17 @@ import { designSystemParts } from "./ds-parts.js";
 import { detectLibraries, pageParts, tokenSummary } from "./page-ds.js";
 import { designMdFor } from "./design-md.js";
 import { buildHandoffZip, standaloneMock } from "./handoff.js";
-import { REPO_ROOT, MOCKS_DIR, DS_ROOT, CONFIG_DIR } from "./paths.js";
+import { HOST, PORT, ensureToken, makeGate, hostAllowed, HOST_RULE, resolvesPublic } from "./auth.js";
+import { REPO_ROOT, MOCKS_DIR, DS_ROOT } from "./paths.js";
 import { acceptList, setListFetcher, findEnvironment, rememberChoice, readConfig as readEnvironmentsConfig, refreshList as refreshEnvironmentList, personalSettings, savePersonalSettings } from "./environments.js";
 
-const PORT = 8790;
-const HOST = "127.0.0.1";
+// Every route needs this token (see auth.js).
+const TOKEN = ensureToken();
+const gate = makeGate(TOKEN);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 fs.mkdirSync(MOCKS_DIR, { recursive: true });
 
-const execFileP = promisify(execFile);
-const GITHUB_REPO = "liorA2102/page-bender";
-const VERSION_CACHE_TTL_MS = 15 * 60 * 1000;
-let versionCache = { checkedAt: 0, currentSha: null, latestSha: null, latestMessage: null, error: null };
 
 const ORIGINAL_FILE = "original.html";
 const WORKING_FILE = "working.html";
@@ -45,11 +41,13 @@ const CENSUS_FILE = "census.json";
 const CHANGES_FILE = "CHANGES.md";
 
 function cors(res, origin) {
+  // Only this extension is ever approved; gate.origin() has already refused
+  // any other Origin before this runs.
   if (origin && origin.startsWith("chrome-extension://")) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
   res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Page-Bender-Agent, X-Page-Bender-Version");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Page-Bender-Agent, X-Page-Bender-Token, X-Page-Bender-Version");
 }
 
 function nameify(input) {
@@ -306,27 +304,16 @@ async function handleAgentCapture(req, res) {
 // close, hosts. The extension enforces the non-prod allowlist and blocks
 // every write request from a driven tab (see background.js); this copy of the
 // rule is the second lock, so a URL off it never even reaches Chrome.
-// Keep it identical to isNonProdHost in background.js: "non-prod" must be one
-// whole dot-separated label of the host name, not the last one, over https.
-const DRIVE_HOST_RULE = "any https host with a whole .non-prod. label";
+// The rule is hostAllowed in auth.js, and the extension holds the same one.
 const AGENT_SNAPSHOT_DIR = path.join(MOCKS_DIR, "_agent-snapshots");
-
-function driveHostAllowed(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    return u.protocol === "https:" && u.hostname.toLowerCase().split(".").slice(0, -1).includes("non-prod");
-  } catch {
-    return false;
-  }
-}
 
 async function handleAgentDrive(req, res) {
   if (!agentHeaderOk(req, res)) return;
   const body = JSON.parse((await readBody(req)) || "{}");
   const { action, tabId, url, ref, dy } = body;
   if (!action) return sendJson(res, 400, { ok: false, error: "missing action" });
-  if ((action === "open" || action === "navigate") && !driveHostAllowed(url)) {
-    return sendJson(res, 403, { ok: false, error: `refused: ${url} is not a non-prod host (${DRIVE_HOST_RULE})` });
+  if ((action === "open" || action === "navigate") && !hostAllowed(url)) {
+    return sendJson(res, 403, { ok: false, error: `refused: ${url} is not an allowed host (${HOST_RULE})` });
   }
   if (agentWorkerStale(res)) return;
   const timeoutMs = Math.min(Number(body.timeoutMs) || 60000, 300000);
@@ -346,31 +333,9 @@ async function handleAgentDrive(req, res) {
 }
 
 // Authenticated reads through the user's browser login (see offscreen.js):
-// a batch of GET URLs in, one result per URL out, bodies included. Hosts come
-// from a local, gitignored file so the public repo never names an internal
-// host; the extension holds their fingerprints as its own, second check. Any
-// whole "non-prod" host label is allowed too, as for driving.
-const FETCH_HOSTS_FILE = path.join(CONFIG_DIR, "fetch-hosts.local.json");
+// a batch of GET URLs in, one result per URL out, bodies included. The same
+// host rule as driving (hostAllowed in auth.js); the extension checks it again.
 const FETCH_MAX_BATCH = 500;
-
-function readFetchHosts() {
-  try {
-    return new Set(JSON.parse(fs.readFileSync(FETCH_HOSTS_FILE, "utf8")).map((h) => String(h).toLowerCase()));
-  } catch {
-    return new Set();
-  }
-}
-
-function fetchHostAllowed(rawUrl, hosts) {
-  try {
-    const u = new URL(rawUrl);
-    if (u.protocol !== "https:") return false;
-    const host = u.hostname.toLowerCase();
-    return host.split(".").slice(0, -1).includes("non-prod") || hosts.has(host);
-  } catch {
-    return false;
-  }
-}
 
 async function handleAgentFetch(req, res) {
   if (!agentHeaderOk(req, res)) return;
@@ -378,11 +343,10 @@ async function handleAgentFetch(req, res) {
   const urls = (body.urls || (body.url ? [body.url] : [])).map((u) => String(u).trim()).filter(Boolean);
   if (!urls.length) return sendJson(res, 400, { ok: false, error: "pass url or urls" });
   if (urls.length > FETCH_MAX_BATCH) return sendJson(res, 400, { ok: false, error: `batch too large (${urls.length}), max ${FETCH_MAX_BATCH}` });
-  const hosts = readFetchHosts();
-  const rejected = urls.filter((u) => !fetchHostAllowed(u, hosts));
+  const rejected = urls.filter((u) => !hostAllowed(u));
   // A batch with one bad URL is refused whole, before anything is fetched.
   if (rejected.length) {
-    return sendJson(res, 403, { ok: false, error: "url(s) not on the fetch allowlist (server/fetch-hosts.local.json, or a non-prod host)", rejected: rejected.slice(0, 10), rejectedCount: rejected.length });
+    return sendJson(res, 403, { ok: false, error: `url(s) not allowed (${HOST_RULE})`, rejected: rejected.slice(0, 10), rejectedCount: rejected.length });
   }
   if (agentWorkerStale(res)) return;
   // The browser paces itself between URLs, so the wait scales with the batch.
@@ -686,9 +650,9 @@ function designSystemInfo(product) {
     try { index = JSON.parse(fs.readFileSync(path.join(dir, "raw", "index.json"), "utf8")); } catch {}
     const info = { dir, date, ageDays, components: (index.components || []).length, pages: (index.pages || []).length };
     if (!name.endsWith("-quick") && !out.full && fs.existsSync(path.join(dir, "catalog.html"))) {
-      out.full = { ...info, url: `http://${HOST}:${PORT}/ds/${product}/${name}/catalog.html` };
+      out.full = { ...info, url: gate.link(`http://${HOST}:${PORT}/ds/${product}/${name}/catalog.html`) };
     } else if (name.endsWith("-quick") && !out.quick && fs.existsSync(path.join(dir, "README.md"))) {
-      out.quick = { ...info, url: index.pages && index.pages[0] ? `http://${HOST}:${PORT}/ds/${product}/${name}/${index.pages[0].file}` : null };
+      out.quick = { ...info, url: index.pages && index.pages[0] ? gate.link(`http://${HOST}:${PORT}/ds/${product}/${name}/${index.pages[0].file}`) : null };
     }
   }
   return out;
@@ -697,7 +661,7 @@ function designSystemInfo(product) {
 function selfCall(route, body) {
   return fetch(`http://${HOST}:${PORT}${route}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Page-Bender-Agent": "1" },
+    headers: { "Content-Type": "application/json", "X-Page-Bender-Agent": "1", "X-Page-Bender-Token": TOKEN },
     body: JSON.stringify(body),
   }).then(async (r) => {
     const data = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
@@ -995,7 +959,7 @@ function handleMocksList(req, res, params) {
       capturedAt: meta.capturedAt || null,
       edited,
       gaps: meta.fidelityGaps || [],
-      link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`,
+      link: gate.link(`http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`),
     });
   }
   mocks.sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));
@@ -1052,7 +1016,7 @@ async function handleMockContext(req, res, slug) {
     screenshotFile: screenshotImage(dir),
     changesFile: path.join(dir, CHANGES_FILE),
     gaps: meta.fidelityGaps || [],
-    link: `http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`,
+    link: gate.link(`http://${HOST}:${PORT}/mock/${slug}/${WORKING_FILE}?view=live`),
     learning,
     design: design.trim(),
   });
@@ -1075,90 +1039,39 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-async function refreshVersionCache() {
-  try {
-    const [{ stdout }, ghRes] = await Promise.all([
-      execFileP("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT }),
-      fetch(`https://api.github.com/repos/${GITHUB_REPO}/commits/main`, {
-        headers: { "User-Agent": "page-bender-update-check", Accept: "application/vnd.github+json" },
-      }).then((r) => {
-        if (!r.ok) throw new Error(`GitHub API returned ${r.status}`);
-        return r.json();
-      }),
-    ]);
-    versionCache = {
-      checkedAt: Date.now(),
-      currentSha: stdout.trim(),
-      latestSha: ghRes.sha,
-      latestMessage: (ghRes.commit && ghRes.commit.message || "").split("\n")[0] || null,
-      error: null,
-    };
-  } catch (err) {
-    // Keep whatever sha values we last had (e.g. offline, GitHub rate limit)
-    // rather than blanking them out — a stale "update available" is a
-    // harmless false-stay-quiet, but losing the last known state entirely
-    // would flip an already-flagged update back to "unknown" on every blip.
-    versionCache = { ...versionCache, checkedAt: Date.now(), error: err.message };
-  }
-  return versionCache;
-}
-
-async function handleVersionCheck(req, res) {
-  if (Date.now() - versionCache.checkedAt > VERSION_CACHE_TTL_MS) await refreshVersionCache();
-  const { currentSha, latestSha, latestMessage, error } = versionCache;
-  sendJson(res, 200, {
-    ok: !error,
-    error: error || undefined,
-    currentSha,
-    latestSha,
-    updateAvailable: Boolean(currentSha && latestSha && currentSha !== latestSha),
-    latestMessage,
-  });
-}
-
-// Pulls the repo in place and, if the update pulled in server dependency
-// changes, reinstalls them — then exits. The launchd job (KeepAlive: true)
-// relaunches the process immediately, so this IS the "restart" step; there's
-// no separate restart command to run. Only exits on a successful pull/install
-// — a failed pull (diverged branch, local edits) reports the error and
-// leaves the running server untouched instead of killing a working process.
-async function handleUpdate(req, res) {
-  const lockPath = path.join(REPO_ROOT, "server", "package-lock.json");
-  const before = fs.existsSync(lockPath) ? fs.readFileSync(lockPath, "utf8") : null;
-  try {
-    await execFileP("git", ["pull", "--ff-only"], { cwd: REPO_ROOT });
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: `git pull failed: ${err.message}` });
-  }
-  try {
-    const after = fs.existsSync(lockPath) ? fs.readFileSync(lockPath, "utf8") : null;
-    if (before !== after) {
-      await execFileP("npm", ["install"], { cwd: path.join(REPO_ROOT, "server") });
-    }
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: `npm install failed: ${err.message}` });
-  }
-  versionCache = { checkedAt: 0, currentSha: null, latestSha: null, latestMessage: null, error: null };
-  sendJson(res, 200, { ok: true, restarting: true });
-  // Give the response above time to actually flush to the socket before the
-  // process disappears out from under the connection.
-  setTimeout(() => process.exit(0), 300);
-}
-
 const server = http.createServer((req, res) => {
-  const origin = req.headers.origin;
-  cors(res, origin);
-
   req.on("error", (err) => console.warn("[server] request error:", err.message));
   res.on("error", (err) => console.warn("[server] response error:", err.message));
 
+  // 1. Host and Origin, before anything else, for every method and route.
+  const where = gate.origin(req);
+  if (!where.ok) return sendJson(res, where.status, { ok: false, error: where.error, service: "page-bender" });
+  cors(res, req.headers.origin);
+
+  // A CORS preflight carries no token; it passed the Host and Origin check.
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     res.end();
     return;
   }
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${HOST}:${PORT}`);
+  } catch {
+    return sendJson(res, 400, { ok: false, error: "bad URL" });
+  }
+
+  // 2. The token: a link's ?t= is swapped for the browser cookie (and dropped
+  // from the URL) first; otherwise the header or the cookie must carry it.
+  const swap = gate.exchange(req, url);
+  if (swap) {
+    res.writeHead(302, { "Set-Cookie": swap.cookie, Location: swap.location, "Cache-Control": "no-store" });
+    return res.end();
+  }
+  if (!gate.token(req)) {
+    return sendJson(res, 401, { ok: false, error: "missing or wrong Page Bender token", service: "page-bender" });
+  }
 
   if (req.method === "GET" && url.pathname.startsWith("/mock/")) {
     return serveStatic(req, res, url.pathname.slice("/mock/".length), url.searchParams.get("view") === "live");
@@ -1177,6 +1090,13 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && url.pathname.startsWith("/fonts/")) {
     return servePublic(req, res, url.pathname.slice(1));
+  }
+  if (req.method === "GET" && url.pathname === "/public-host") {
+    // The extension asks before it reads a stylesheet from a host a captured
+    // page named: does this name resolve only to public addresses?
+    const host = String(url.searchParams.get("host") || "").toLowerCase();
+    if (!/^[a-z0-9.-]+$/.test(host)) return sendJson(res, 400, { ok: false, public: false });
+    return resolvesPublic(host).then((ok) => sendJson(res, 200, { ok: true, public: ok }));
   }
   if (req.method === "POST" && url.pathname === "/capture") {
     return handleCapture(req, res).catch((err) => sendJson(res, 500, { error: err.message }));
@@ -1273,12 +1193,6 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && url.pathname === "/export-html") {
     return handleExportHtml(req, res, url.searchParams.get("slug")).catch((err) => sendJson(res, 500, { error: err.message }));
-  }
-  if (req.method === "GET" && url.pathname === "/version-check") {
-    return handleVersionCheck(req, res).catch((err) => sendJson(res, 500, { error: err.message }));
-  }
-  if (req.method === "POST" && url.pathname === "/update") {
-    return handleUpdate(req, res).catch((err) => sendJson(res, 500, { error: err.message }));
   }
   return notFound(res);
 });

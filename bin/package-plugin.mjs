@@ -22,6 +22,7 @@
 // pluginListTool), products and marketplace (the name in the install line)
 // are used.
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,7 +44,7 @@ if (fs.existsSync(dest) && fs.readdirSync(dest).length) {
 
 // What the plugin runs, and nothing else. TOP stays where the marketplace
 // looks for it; RUNTIME goes under scripts/.
-const TOP = [".claude-plugin/plugin.json", "skills/page-bender"];
+const TOP = [".claude-plugin/plugin.json", "skills/mock-product-page"];
 const RUNTIME_DIR = "scripts";
 const KEEP = [
   "mcp",
@@ -67,6 +68,22 @@ const copy = (rel, to) => {
 };
 for (const rel of TOP) copy(rel, rel);
 for (const rel of [...KEEP, ...SERVER_MODULES]) copy(rel, path.join(RUNTIME_DIR, rel));
+
+// The plugin runs no Page Bender AI, so its package files must not carry the
+// Claude Agent SDK (an optional package, used only by agents.js) or the many
+// packages it pulls in. Rewrite package.json without it and build the lock
+// file again from that, so a scanner reads only what the plugin installs.
+const serverOut = path.join(dest, RUNTIME_DIR, "server");
+const pkgFile = path.join(serverOut, "package.json");
+const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+delete pkg.optionalDependencies;
+fs.writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
+fs.rmSync(path.join(serverOut, "package-lock.json"), { force: true });
+const lock = spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: serverOut, encoding: "utf8" });
+if (lock.status !== 0) {
+  console.error(`Building the package lock failed: ${(lock.stderr || "").slice(-600)}`);
+  process.exit(1);
+}
 
 // The product facts, from the local config.
 let config;

@@ -1264,10 +1264,6 @@
           <span class="pm-tooltip">Click text on the page to edit directly. Select an element for color/radius or prompt context — shift-click to select a range (like Excel), cmd/ctrl-click to add one at a time. Duplicate copies in place; the row icon (or Cmd/Ctrl+Shift+D) adds a new row below even if the layout would otherwise duplicate sideways.</span>
         </span>
       </div>
-      <div id="pm-update-banner" class="pm-update-banner">
-        <span class="pm-update-text" id="pm-update-text">Update available</span>
-        <button class="pm-update-btn" id="pm-update-btn">Update</button>
-      </div>
       <div id="pm-fidelity-banner" class="pm-update-banner">
         <span class="pm-update-text">${ICONS.sparkles} Enhance fidelity against the captured screenshot?</span>
         <span style="display:flex; gap:2px; flex:none;">
@@ -1350,9 +1346,6 @@
   const sendBtn = toolbar.querySelector("#pm-send");
   const statusEl = toolbar.querySelector("#pm-status");
   const pillDotEl = toolbar.querySelector("#pm-pill-dot");
-  const updateBannerEl = toolbar.querySelector("#pm-update-banner");
-  const updateTextEl = toolbar.querySelector("#pm-update-text");
-  const updateBtn = toolbar.querySelector("#pm-update-btn");
 
   function setStatus(text) { statusEl.textContent = text; }
 
@@ -1360,58 +1353,6 @@
     if (n == null) return null;
     return n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
   }
-
-  // Polls the server's /version-check (it's the one piece that's always
-  // running, via launchd, and has git access to actually know) rather than
-  // comparing anything client-side. A miss (server briefly down, GitHub
-  // unreachable) just leaves the last-known state alone — see
-  // refreshVersionCache's comment in server.js for the same call on that end.
-  async function checkForUpdate() {
-    try {
-      const data = await fetch("/version-check").then((r) => r.json());
-      if (!data.updateAvailable) return;
-      pillDotEl.style.display = "block";
-      updateBannerEl.classList.add("pm-show");
-      updateTextEl.textContent = data.latestMessage ? `Update available — ${data.latestMessage}` : "Update available";
-    } catch {
-      // server unreachable this round — next poll retries
-    }
-  }
-
-  // Waits for the server to come back up after /update triggers its
-  // git-pull-then-exit (launchd's KeepAlive relaunches it — see server.js);
-  // there's no separate "restart" signal to wait on beyond the port
-  // answering again.
-  async function waitForServerRestart() {
-    await new Promise((r) => setTimeout(r, 800));
-    for (let i = 0; i < 30; i++) {
-      try {
-        const res = await fetch("/version-check");
-        if (res.ok) return;
-      } catch {
-        // still down/restarting — keep polling
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-
-  updateBtn.addEventListener("click", async () => {
-    updateBtn.disabled = true;
-    updateBtn.textContent = "Updating…";
-    updateTextEl.textContent = "Pulling latest…";
-    try {
-      const resp = await fetch("/update", { method: "POST" }).then((r) => r.json());
-      if (!resp.ok) throw new Error(resp.error || "update failed");
-    } catch (err) {
-      updateTextEl.textContent = `Update failed: ${err.message}`;
-      updateBtn.disabled = false;
-      updateBtn.textContent = "Retry";
-      return;
-    }
-    updateTextEl.textContent = "Restarting…";
-    await waitForServerRestart();
-    location.reload();
-  });
 
   // Shared by a manual send (sendPrompt) and the background capture-time
   // fidelity pass (startAgentPoll) — one visual "busy" state, one Stop
@@ -1457,10 +1398,9 @@
     instrEl.style.height = Math.min(instrEl.scrollHeight, 140) + "px";
   }
 
-  // The pill's dot also flags an update; only clear it for our own alerts.
   function clearAlert() {
     bubbleEl.classList.remove("pm-alert");
-    if (!updateBannerEl.classList.contains("pm-show")) pillDotEl.style.display = "none";
+    pillDotEl.style.display = "none";
   }
   function openCard() {
     clearAlert();
@@ -2209,8 +2149,6 @@
   sessionStorage.removeItem(DRAFT_KEY);
   if (instrEl.value) growInput();
   restoreLastRunStatus();
-  checkForUpdate();
-  setInterval(checkForUpdate, 15 * 60 * 1000);
   if (window.__PM_AGENT_PENDING) {
     startAgentPoll();
   } else {

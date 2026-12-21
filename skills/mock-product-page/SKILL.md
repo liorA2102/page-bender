@@ -1,5 +1,5 @@
 ---
-name: page-bender
+name: mock-product-page
 description: Mock a new feature on a real product page from Claude, with Page Bender. Captures the page (or several pages) from a running non-prod copy of the product, or reuses an earlier capture, then edits the mock in the product's own design language while the user watches it in Claude's browser, and exports the handoff zip plus a shareable link. Use when the user says "mock this in <product>", "let's mock", "page bender", "bend this page", "capture <page> and mock", "mock a feature on <page>", "export the mock", "give me the handoff", or shares a product page URL and wants to change it. Not for building a product's full design system from scratch (that is page-bender-mocker, job A) or for real product UI code.
 ---
 
@@ -68,7 +68,7 @@ directly in the mock's HTML file.
 
 ## Limits Page Bender enforces (never work around them)
 
-- Only https hosts with a whole `.non-prod.` label can be opened. Given a prod URL, find the
+- Only https hosts ending in `.non-prod.us-west-2.int.isappcloud.com` can be opened. Given a prod URL, find the
   non-prod copy (step 3); never ask the user to open prod.
 - Every write request (POST, PUT, PATCH, DELETE) from a driven tab is blocked, so pages that read
   with POST show empty data. Say what came up empty; don't try to fill it from elsewhere.

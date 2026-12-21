@@ -12,10 +12,12 @@
 //    message, not a content-script message — a different Chrome API
 //    (onMessageExternal) than the one content.js uses (onMessage).
 
+importScripts("server-auth.js");
+
 const SERVER = "http://127.0.0.1:8790";
 
 async function postJson(pathName, body) {
-  const res = await fetch(`${SERVER}${pathName}`, {
+  const res = await pbServerFetch(`${SERVER}${pathName}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -42,7 +44,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       if (msg.type === "PM_OPEN_PREVIEW") {
-        await chrome.tabs.create({ url: msg.url, active: true });
+        // The link opens the mock in a tab; the token in it is swapped for a
+        // cookie by the server and dropped from the address.
+        const preview = new URL(msg.url);
+        if (preview.origin !== SERVER) throw new Error("refused: not a Page Bender link");
+        preview.searchParams.set("t", await pbToken());
+        await chrome.tabs.create({ url: preview.href, active: true });
         sendResponse({ ok: true });
         return;
       }
@@ -73,17 +80,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // that silently drops the connection instead of erroring (rather
         // than a clean failure) hung the ENTIRE capture indefinitely, with
         // no timeout anywhere upstream either to catch it.
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        let res;
-        try {
-          res = await fetch(msg.url, { signal: controller.signal });
-        } finally {
-          clearTimeout(timer);
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const text = await res.text();
-        sendResponse({ ok: true, text });
+        sendResponse({ ok: true, text: await fetchStylesheet(msg.url) });
         return;
       }
       if (msg.type === "PM_AGENT_JOB") {
@@ -104,6 +101,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })();
   return msg.type !== "PM_AGENT_KICK";
 });
+
+// ---------- stylesheet relay ----------
+// content.js asks for the body of a cross-origin stylesheet, and this worker
+// can read one the page itself cannot. That is a fetch to a URL the captured
+// page chose, so it is held to: https on the default port, a public host (no
+// IP address, no local or single-label name, and a name the local server's own
+// DNS lookup resolves only to public addresses), no redirect (a redirect could
+// land on a private address after the check), and a size cap.
+const STYLESHEET_MAX_BYTES = 2 * 1024 * 1024;
+const STYLESHEET_TIMEOUT_MS = 8000;
+const LOCAL_NAME = /(^|\.)(localhost|local|localdomain|internal|intranet|lan|home|corp|home\.arpa)$/;
+const publicHostCache = new Map(); // host -> time it was confirmed public
+
+async function assertPublicHttps(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch { throw new Error("not a URL"); }
+  if (u.protocol !== "https:") throw new Error("refused: stylesheets are read over https only");
+  if (u.username || u.password) throw new Error("refused: URL carries a login");
+  if (u.port && u.port !== "443") throw new Error("refused: non-standard port");
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  // An IPv4 address (the URL parser has already turned 0x7f.1 and 2130706433
+  // into dotted form) or any IPv6 address in brackets.
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith("[")) throw new Error("refused: stylesheets are not read from an IP address");
+  if (!host.includes(".") || LOCAL_NAME.test(host)) throw new Error("refused: local host name");
+  if ((publicHostCache.get(host) || 0) > Date.now() - 5 * 60000) return;
+  const res = await pbServerFetch(`${SERVER}/public-host?host=${encodeURIComponent(host)}`);
+  const answer = await res.json().catch(() => ({}));
+  if (!res.ok || answer.public !== true) throw new Error(`refused: ${host} is not a public address`);
+  publicHostCache.set(host, Date.now());
+}
+
+async function fetchStylesheet(rawUrl) {
+  await assertPublicHttps(rawUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STYLESHEET_TIMEOUT_MS);
+  try {
+    const res = await fetch(rawUrl, { signal: controller.signal, redirect: "error", credentials: "omit" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const declared = Number(res.headers.get("content-length"));
+    if (declared > STYLESHEET_MAX_BYTES) throw new Error(`refused: stylesheet is ${declared} bytes, the cap is ${STYLESHEET_MAX_BYTES}`);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > STYLESHEET_MAX_BYTES) {
+        controller.abort();
+        throw new Error(`refused: stylesheet is over the ${STYLESHEET_MAX_BYTES} byte cap`);
+      }
+      chunks.push(value);
+    }
+    return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ---------- agent capture ----------
 // The tab is named by id when the agent knows it (Claude in Chrome reports
@@ -176,7 +231,7 @@ async function runAgentCapture(job) {
 // user's own logged-in session:
 //
 // 1. Non-prod hosts only. Every drive action checks the tab's current URL
-//    with isNonProdHost, before acting and again after, so a redirect off
+//    with pbHostAllowed, before acting and again after, so a redirect off
 //    non-prod (an SSO bounce, a link to prod) stops it. The server keeps its
 //    own copy of this rule and checks it too.
 // 2. No writes. Each driven tab gets a declarativeNetRequest session rule
@@ -190,16 +245,9 @@ async function runAgentCapture(job) {
 //
 // agent-driver.js adds a softer third layer inside the page (refuses
 // commit-looking buttons, swallows form submits).
-// A host is drivable when "non-prod" is one whole dot-separated label of its
-// name, never the last one (app.non-prod.example.com passes;
-// non-prod-x.com, xnon-prod.com and prod hosts do not). https only.
-const DRIVE_HOST_RULE = "any https host with a whole .non-prod. label";
+// A host is drivable only by the rule in server-auth.js (pbHostAllowed): https,
+// and a name ending in the team's non-prod suffix.
 const WRITE_METHODS = ["post", "put", "patch", "delete"];
-
-function isNonProdHost(hostname) {
-  const labels = hostname.toLowerCase().split(".");
-  return labels.slice(0, -1).includes("non-prod");
-}
 
 function assertDriveHost(rawUrl) {
   let u;
@@ -208,8 +256,8 @@ function assertDriveHost(rawUrl) {
   } catch {
     throw new Error(`not a URL: ${rawUrl}`);
   }
-  if (u.protocol !== "https:" || !isNonProdHost(u.hostname)) {
-    throw new Error(`refused: ${u.hostname || rawUrl} is not a non-prod host (${DRIVE_HOST_RULE})`);
+  if (!pbHostAllowed(rawUrl)) {
+    throw new Error(`refused: ${u.hostname || rawUrl} is not an allowed host (${PB_HOST_RULE})`);
   }
 }
 
@@ -390,7 +438,7 @@ async function runAgentDrive(job) {
       await settle();
       return snapshotTab(await requireDrivenTab(tabId));
     }
-    if (action === "hosts") return { ok: true, rule: DRIVE_HOST_RULE };
+    if (action === "hosts") return { ok: true, rule: PB_HOST_RULE };
     const tab = await requireDrivenTab(job.tabId);
     if (action === "styles") {
       // Answers with the census alone, no snapshot or screenshot: it is read
@@ -496,40 +544,16 @@ chrome.action.onClicked.addListener((tab) => {
   chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
 });
 
-// Passive update indicator: the server (always running via launchd) is the
-// one place that can actually check GitHub and git-pull, so this just polls
-// its /version-check endpoint and reflects the result as a badge dot. The
-// actual one-click update lives in mock-toolbar.js instead of here, since
-// that's a real UI surface with room for an "Update" button — a badge click
-// here is already spoken for (it activates capture on the current tab, see
-// above), so it stays a passive signal, not a second entry point.
-const VERSION_CHECK_ALARM = "pm-version-check";
-const VERSION_CHECK_PERIOD_MIN = 30;
-
-async function checkForUpdate() {
-  try {
-    const res = await fetch(`${SERVER}/version-check`);
-    const data = await res.json();
-    await chrome.action.setBadgeText({ text: data.updateAvailable ? "!" : "" });
-    if (data.updateAvailable) await chrome.action.setBadgeBackgroundColor({ color: "#ff3d92" });
-  } catch {
-    // Server not running / unreachable — leave the badge as it was; the next
-    // alarm retries rather than flipping it off on a transient blip.
-  }
-}
-
+// An older install may still show the "update available" badge dot it once
+// set; clear it. The extension and server never update themselves now: a new
+// version arrives through the plugin marketplace.
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create(VERSION_CHECK_ALARM, { periodInMinutes: VERSION_CHECK_PERIOD_MIN });
-  checkForUpdate();
-});
-chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create(VERSION_CHECK_ALARM, { periodInMinutes: VERSION_CHECK_PERIOD_MIN });
-  checkForUpdate();
+  chrome.alarms.clear("pm-version-check");
+  chrome.action.setBadgeText({ text: "" });
 });
 const AGENT_WORKER_ALARM = "pm-agent-worker";
 chrome.alarms.create(AGENT_WORKER_ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === VERSION_CHECK_ALARM) checkForUpdate();
   if (alarm.name === AGENT_WORKER_ALARM) ensureAgentWorker();
 });
 ensureAgentWorker();

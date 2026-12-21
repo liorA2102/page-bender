@@ -358,26 +358,40 @@
   // different-origin <iframe> pointing at a real page — it already renders
   // fine live (network- and origin-dependent), it just wasn't part of the
   // frozen/offline snapshot before this.
-  let bakeRequestSeq = 0;
-  const pendingBakeRequests = new Map(); // requestId -> resolve(html|null)
+  // Both messages are checked on both sides. A frame answers only its own
+  // parent, and answers to that parent's origin, never "*". The frame that
+  // asked accepts an answer only from the exact window it asked, and only
+  // with the random id it made up for that one request.
+  const pendingBakeRequests = new Map(); // requestId -> { win, resolve(html|null) }
+
+  function newRequestId() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return `pbx-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
 
   window.addEventListener("message", (e) => {
     const data = e.data;
     if (!data || typeof data !== "object") return;
     if (data.type === "PBX_BAKE_REQUEST") {
-      // A parent frame wants OUR document baked — always root at OUR
-      // document.body, this has nothing to do with the top frame's own
-      // section-select state.
+      // Only our own parent frame may ask. A request from anywhere else (a
+      // sibling frame, a page that opened us) is ignored.
+      if (e.source !== window.parent || window.parent === window || typeof data.requestId !== "string") return;
+      // A frame with an opaque origin reports "null": there is nothing safe to reply to.
+      if (!e.origin || e.origin === "null") return;
+      const reply = (body) => e.source.postMessage({ type: "PBX_BAKE_RESPONSE", requestId: data.requestId, ...body }, e.origin);
+      // always root at OUR document.body; this has nothing to do with the top
+      // frame's own section-select state.
       captureBakedHtml(document.body)
-        .then(({ html }) => e.source.postMessage({ type: "PBX_BAKE_RESPONSE", requestId: data.requestId, html }, "*"))
-        .catch((err) => e.source.postMessage({ type: "PBX_BAKE_RESPONSE", requestId: data.requestId, error: String((err && err.message) || err) }, "*"));
+        .then(({ html }) => reply({ html }))
+        .catch((err) => reply({ error: String((err && err.message) || err) }));
       return;
     }
     if (data.type === "PBX_BAKE_RESPONSE") {
-      const resolve = pendingBakeRequests.get(data.requestId);
-      if (!resolve) return;
+      const pending = typeof data.requestId === "string" ? pendingBakeRequests.get(data.requestId) : null;
+      if (!pending || e.source !== pending.win) return;
       pendingBakeRequests.delete(data.requestId);
-      resolve(data.error ? null : data.html);
+      pending.resolve(data.error || typeof data.html !== "string" ? null : data.html);
     }
   });
 
@@ -389,9 +403,12 @@
     return new Promise((resolve) => {
       const win = iframeEl.contentWindow;
       if (!win) { resolve(null); return; }
-      const requestId = `pbx-${Date.now()}-${bakeRequestSeq++}`;
+      const requestId = newRequestId();
       const timer = setTimeout(() => { pendingBakeRequests.delete(requestId); resolve(null); }, timeoutMs);
-      pendingBakeRequests.set(requestId, (html) => { clearTimeout(timer); resolve(html); });
+      pendingBakeRequests.set(requestId, { win, resolve: (html) => { clearTimeout(timer); resolve(html); } });
+      // The request carries only the random id, nothing secret, so "*" is
+      // fine here: an iframe that redirected to another origin must still be
+      // reachable. What it sends back is what is checked.
       win.postMessage({ type: "PBX_BAKE_REQUEST", requestId }, "*");
     });
   }
