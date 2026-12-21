@@ -54,6 +54,7 @@ const KEEP = [
   "server/package.json",
   "server/package-lock.json",
   "server/start.mjs",
+  "server/extension-copy.mjs",
   "server/environments.example.json",
 ];
 const SERVER_MODULES = fs.readdirSync(path.join(ROOT, "server"))

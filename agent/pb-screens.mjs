@@ -36,8 +36,17 @@ const flag = (name) => {
 const fail = (msg) => { process.stderr.write(`${msg}\n`); process.exit(2); };
 if (!cmd || !file) fail("usage: pb-screens.mjs outline|add|link <file> ...");
 let html = fs.readFileSync(file, "utf8");
-const attr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-const switchTo = (name) => `document.querySelectorAll('[data-pb-screen]').forEach(function(s){s.hidden=s.getAttribute('data-pb-screen')!==${JSON.stringify(name).replace(/"/g, "'")}})`;
+// Escapes for a quoted attribute. Screen names and class names come from the
+// captured page (its own <h1>, its own classes), so they are untrusted.
+const ATTR_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const attr = (s) => String(s).replace(/[&<>"']/g, (c) => ATTR_ESC[c]);
+// The click handlers are fixed scripts that read what they need from data-pb-*
+// attributes on the same element. Nothing from the page is ever written into
+// the script itself, so page text cannot become code.
+const SWITCH_SCRIPT = "var g=this.getAttribute('data-pb-go');document.querySelectorAll('[data-pb-screen]').forEach(function(s){s.hidden=s.getAttribute('data-pb-screen')!==g})";
+const NAV_SCRIPT = "var me=this,b=me.getAttribute('data-pb-nav-base'),on=me.getAttribute('data-pb-nav-on').split(' ').filter(Boolean),off=(me.getAttribute('data-pb-nav-off')||'').split(' ').filter(Boolean);document.querySelectorAll('.'+b).forEach(function(n){n.classList.remove.apply(n.classList,on);n.classList.add.apply(n.classList,off)});me.classList.remove.apply(me.classList,off);me.classList.add.apply(me.classList,on)";
+// A class name used in a selector: plain identifier characters only.
+const plainClass = (c) => /^-?[A-Za-z_][A-Za-z0-9_-]*$/.test(c);
 
 // The navigation item showing <label>: the nearest clickable element that
 // opens before the label, inside the marked navigation.
@@ -89,13 +98,15 @@ function navStates(src) {
 }
 
 function wire(src, el, name, states = navStates(src)) {
-  let script = switchTo(name);
-  if (states && states.active.length && src.slice(el.start, el.openEnd).includes(states.base)) {
-    const q = (list) => list.map((c) => `'${c}'`).join(",");
-    script += `;document.querySelectorAll('.${states.base}').forEach(function(n){n.classList.remove(${q(states.active)});n.classList.add(${q(states.normal)})});this.classList.remove(${q(states.normal)});this.classList.add(${q(states.active)})`;
+  let script = SWITCH_SCRIPT;
+  let data = ` data-pb-go="${attr(name)}"`;
+  const classes = states ? [states.base, ...states.active, ...states.normal] : [];
+  if (states && states.active.length && classes.every(plainClass) && src.slice(el.start, el.openEnd).includes(states.base)) {
+    script += `;${NAV_SCRIPT}`;
+    data += ` data-pb-nav-base="${attr(states.base)}" data-pb-nav-on="${attr(states.active.join(" "))}" data-pb-nav-off="${attr(states.normal.join(" "))}"`;
   }
-  const open = src.slice(el.start, el.openEnd).replace(/\sonclick="[^"]*"/i, "");
-  return src.slice(0, el.start) + open.replace(/>$/, ` onclick="${script}">`) + src.slice(el.openEnd);
+  const open = src.slice(el.start, el.openEnd).replace(/\s(onclick|data-pb-go|data-pb-nav-base|data-pb-nav-on|data-pb-nav-off)="[^"]*"/gi, "");
+  return src.slice(0, el.start) + open.replace(/\/?>$/, (end) => `${data} onclick="${script}"${end}`) + src.slice(el.openEnd);
 }
 
 // The first time screens are added, the page's own nav item (the current
@@ -186,7 +197,7 @@ if (cmd === "outline") {
     const item = navItem(html, navAfter);
     const esc = navAfter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const copy = html.slice(item.start, item.closeEnd)
-      .replace(new RegExp(`>\\s*${esc}\\s*<`), `>${name.replace(/</g, "&lt;")}<`)
+      .replace(new RegExp(`>\\s*${esc}\\s*<`), () => `>${attr(name)}<`)
       .replace(/\s(id|data-qa-id|aria-current)="[^"]*"/g, "")
       .replace(/class="([^"]*)"/g, (m, c) => `class="${c.split(/\s+/).filter((x) => !/^(active|selected|current)$|--active|-active$|Mui-selected/.test(x)).join(" ")}"`);
     html = html.slice(0, item.closeEnd) + copy + html.slice(item.closeEnd);

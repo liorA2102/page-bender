@@ -103,61 +103,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // ---------- stylesheet relay ----------
-// content.js asks for the body of a cross-origin stylesheet, and this worker
-// can read one the page itself cannot. That is a fetch to a URL the captured
-// page chose, so it is held to: https on the default port, a public host (no
-// IP address, no local or single-label name, and a name the local server's own
-// DNS lookup resolves only to public addresses), no redirect (a redirect could
-// land on a private address after the check), and a size cap.
-const STYLESHEET_MAX_BYTES = 2 * 1024 * 1024;
-const STYLESHEET_TIMEOUT_MS = 8000;
-const LOCAL_NAME = /(^|\.)(localhost|local|localdomain|internal|intranet|lan|home|corp|home\.arpa)$/;
-const publicHostCache = new Map(); // host -> time it was confirmed public
-
-async function assertPublicHttps(rawUrl) {
-  let u;
-  try { u = new URL(rawUrl); } catch { throw new Error("not a URL"); }
-  if (u.protocol !== "https:") throw new Error("refused: stylesheets are read over https only");
-  if (u.username || u.password) throw new Error("refused: URL carries a login");
-  if (u.port && u.port !== "443") throw new Error("refused: non-standard port");
-  const host = u.hostname.toLowerCase().replace(/\.$/, "");
-  // An IPv4 address (the URL parser has already turned 0x7f.1 and 2130706433
-  // into dotted form) or any IPv6 address in brackets.
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith("[")) throw new Error("refused: stylesheets are not read from an IP address");
-  if (!host.includes(".") || LOCAL_NAME.test(host)) throw new Error("refused: local host name");
-  if ((publicHostCache.get(host) || 0) > Date.now() - 5 * 60000) return;
-  const res = await pbServerFetch(`${SERVER}/public-host?host=${encodeURIComponent(host)}`);
-  const answer = await res.json().catch(() => ({}));
-  if (!res.ok || answer.public !== true) throw new Error(`refused: ${host} is not a public address`);
-  publicHostCache.set(host, Date.now());
+// content.js asks for the body of a cross-origin stylesheet the page itself
+// cannot read. The local server reads it (GET /stylesheet), under its own
+// rules: https on the default port, an allowed non-prod copy or a public
+// address, the address checked being the one connected to, no redirects, a
+// 2 MB cap (server/safe-fetch.js). This worker never fetches a URL a captured
+// page chose.
+async function fetchStylesheet(rawUrl) {
+  const res = await pbServerFetch(`${SERVER}/stylesheet?url=${encodeURIComponent(String(rawUrl))}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(data.error || `server returned ${res.status}`);
+  return data.text;
 }
 
-async function fetchStylesheet(rawUrl) {
-  await assertPublicHttps(rawUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), STYLESHEET_TIMEOUT_MS);
-  try {
-    const res = await fetch(rawUrl, { signal: controller.signal, redirect: "error", credentials: "omit" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const declared = Number(res.headers.get("content-length"));
-    if (declared > STYLESHEET_MAX_BYTES) throw new Error(`refused: stylesheet is ${declared} bytes, the cap is ${STYLESHEET_MAX_BYTES}`);
-    const reader = res.body.getReader();
-    const chunks = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > STYLESHEET_MAX_BYTES) {
-        controller.abort();
-        throw new Error(`refused: stylesheet is over the ${STYLESHEET_MAX_BYTES} byte cap`);
-      }
-      chunks.push(value);
-    }
-    return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
-  } finally {
-    clearTimeout(timer);
-  }
+// ---------- screenshot tickets ----------
+// A mock tab gets a ticket from the server (GET /screenshot-ticket) and sends
+// it with its screenshot request. It is "<expiry>.<hmac of the token>", so
+// only the real server can make one; each is used once.
+const usedTickets = new Map(); // ticket -> expiry
+async function checkTicket(ticket) {
+  const m = /^(\d{13})\.([0-9a-f]{64})$/.exec(String(ticket || ""));
+  if (!m) throw new Error("refused: no screenshot ticket");
+  const exp = Number(m[1]);
+  const now = Date.now();
+  if (exp < now || exp > now + 120000) throw new Error("refused: screenshot ticket expired");
+  for (const [t, e] of usedTickets) if (e < now) usedTickets.delete(t);
+  if (usedTickets.has(ticket)) throw new Error("refused: screenshot ticket already used");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(await pbToken()), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`page-bender screenshot ${exp}`)));
+  const hex = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+  let diff = hex.length ^ m[2].length;
+  for (let i = 0; i < hex.length; i++) diff |= hex.charCodeAt(i) ^ m[2].charCodeAt(i);
+  if (diff !== 0) throw new Error("refused: screenshot ticket is not from the Page Bender server");
+  usedTickets.set(ticket, exp);
 }
 
 // ---------- agent capture ----------
@@ -186,9 +164,9 @@ async function resolveAgentTab(job) {
 async function runAgentCapture(job) {
   try {
     const tab = await resolveAgentTab(job);
-    // A tab the agent is driving stays inside the non-prod allowlist for
-    // captures too, not only for navigation and clicks.
-    if (await isDrivenTab(tab.id)) assertDriveHost(tab.url);
+    // Every tab an agent captures, driven or not, must be on an allowed
+    // non-prod host: an agent never copies any other open tab.
+    assertDriveHost(tab.url);
     if (await isDrivenTab(tab.id)) {
       // A driven tab is captured where it is, in the background.
       await ensureHidden(tab.id);
@@ -520,8 +498,16 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === "PM_SCREENSHOT") {
-        if (!sender.tab) throw new Error("no source tab for screenshot request");
-        const dataUrl = await chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: "png" });
+        // Only a Page Bender mock tab, only with a ticket from the server, and
+        // only a picture of itself: the sender must be the tab showing in its
+        // window, so the screenshot can never be of another site.
+        if (!sender.tab || !sender.url) throw new Error("no source tab for screenshot request");
+        const from = new URL(sender.url);
+        if (from.origin !== SERVER || !from.pathname.startsWith("/mock/")) throw new Error("refused: screenshots are for Page Bender mock tabs only");
+        await checkTicket(msg.ticket);
+        const tab = await chrome.tabs.get(sender.tab.id);
+        if (!tab.active || !tab.url || new URL(tab.url).origin !== SERVER) throw new Error("refused: the mock tab must be the one showing");
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
         sendResponse({ ok: true, dataUrl });
         return;
       }

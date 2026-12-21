@@ -106,6 +106,14 @@ export function makeGate(token) {
         location: `/${url.pathname.replace(/^\/+/, "")}${url.search}`,
       };
     },
+    // A short-lived ticket for one purpose: "<expiry ms>.<hmac>". Whoever holds
+    // the token can check it (the extension does, before a screenshot), and
+    // nothing without the token can make one.
+    ticket(purpose) {
+      const exp = Date.now() + 60_000;
+      const mac = crypto.createHmac("sha256", token).update(`page-bender ${purpose} ${exp}`).digest("hex");
+      return `${exp}.${mac}`;
+    },
     // A link to open in a browser.
     link(rawUrl) {
       return `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}t=${token}`;

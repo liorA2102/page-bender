@@ -10,26 +10,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { screensIn } from "./outline.js";
 import { changedComponents, componentsIndex } from "./components.js";
+import { safeFetch } from "./safe-fetch.js";
 
 const execFileP = promisify(execFile);
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|ico|avif)(\?|#|$)/i;
 const MAX_IMAGES = 200;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
+// Through safeFetch (safe-fetch.js): https, the allowed non-prod copies or a
+// public address only, no redirects, a size cap. An image it refuses stays a link.
 async function fetchDataUri(url) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 8000);
-  try {
-    const res = await fetch(url, { signal: ctl.signal, redirect: "follow" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const type = (res.headers.get("content-type") || "").split(";")[0];
-    if (!/^image\//.test(type)) throw new Error(`not an image (${type || "no type"})`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_IMAGE_BYTES) throw new Error("too large");
-    return `data:${type};base64,${buf.toString("base64")}`;
-  } finally {
-    clearTimeout(timer);
-  }
+  const { type, body } = await safeFetch(url, { maxBytes: MAX_IMAGE_BYTES });
+  if (!/^image\/[a-z0-9.+-]+$/i.test(type)) throw new Error(`not an embeddable image (${type || "no type"})`);
+  return `data:${type};base64,${body.toString("base64")}`;
 }
 
 // Images still pointed at the original site, so an exported mock opened

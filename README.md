@@ -50,7 +50,10 @@ and opens Chrome + Finder to the extension folder for the last step:
 1. In the `chrome://extensions` tab that opens, turn on **Developer Mode**
    (top-right).
 2. Click **Load unpacked**.
-3. Pick the folder that's already highlighted in Finder.
+3. Pick the folder that's already highlighted in Finder: `~/.page-bender/extension`,
+   a copy setup makes with the server's secret token beside it. The token is
+   never written into this repo. Run setup again after changing the extension's
+   code, then press reload on it in `chrome://extensions`.
 
 The extension's ID is fixed by a key in its manifest, so it is the same
 on every machine and from any folder.

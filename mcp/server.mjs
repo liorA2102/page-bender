@@ -17,13 +17,14 @@ import readline from "node:readline";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readToken, TOKEN_HEADER, PORT } from "../server/auth.js";
+import { copyExtension } from "../server/extension-copy.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = `http://127.0.0.1:${PORT}`;
-const IS_CHECKOUT = fs.existsSync(path.join(ROOT, ".git"));
-// An installed plugin lives in a version-numbered folder an update replaces,
-// so the extension is loaded from a fixed copy instead (see setup).
-const STABLE_EXTENSION_DIR = path.join(os.homedir(), ".page-bender", "extension");
+// The extension is always loaded from a copy outside the plugin's folder
+// (server/extension-copy.mjs): an installed plugin lives in a version-numbered
+// folder an update replaces, and the server's token, which the extension
+// needs, is never written inside the plugin's or a checkout's folder.
 
 // ---------- calling the Page Bender server ----------
 
@@ -57,23 +58,25 @@ function ensureServer() {
 }
 
 function extensionDir() {
-  if (IS_CHECKOUT) {
-    writeExtensionToken(path.join(ROOT, "extension"));
-    return path.join(ROOT, "extension");
-  }
-  fs.rmSync(STABLE_EXTENSION_DIR, { recursive: true, force: true });
-  fs.cpSync(path.join(ROOT, "extension"), STABLE_EXTENSION_DIR, { recursive: true });
-  writeExtensionToken(STABLE_EXTENSION_DIR);
-  return STABLE_EXTENSION_DIR;
+  return copyExtension();
 }
 
-// The extension proves itself to the server with the token in
-// token.local.json beside its code (see extension/server-auth.js). It is
-// written on every setup, so the extension follows a replaced token.
-function writeExtensionToken(dir) {
-  const token = readToken();
-  if (!token) throw new Error("the server has not made its token yet");
-  fs.writeFileSync(path.join(dir, "token.local.json"), `${JSON.stringify({ token })}\n`, { mode: 0o600 });
+// Exports go only under the user's Downloads, Desktop or Documents folder,
+// never anywhere else a tool call names (a startup folder, a repo's hooks).
+// Checked on the real path, so a symlink cannot lead out.
+const EXPORT_ROOTS = ["Downloads", "Desktop", "Documents"].map((d) => path.join(os.homedir(), d));
+function exportFolder(folder) {
+  const out = path.resolve(folder ? String(folder).replace(/^~(?=$|\/)/, os.homedir()) : EXPORT_ROOTS[0]);
+  const root = EXPORT_ROOTS.find((r) => out === r || out.startsWith(`${r}${path.sep}`));
+  if (!root) throw new Error(`refused: exports go in ~/Downloads, ~/Desktop or ~/Documents, not ${out}`);
+  if (path.relative(root, out).split(path.sep).some((part) => part.startsWith("."))) throw new Error("refused: no hidden folders");
+  // The deepest part that exists must still be inside the root once symlinks are followed.
+  let existing = out;
+  while (!fs.existsSync(existing)) existing = path.dirname(existing);
+  const real = fs.realpathSync(existing);
+  const realRoot = fs.realpathSync(root);
+  if (real !== realRoot && !real.startsWith(`${realRoot}${path.sep}`)) throw new Error("refused: that folder leads outside ~/Downloads, ~/Desktop or ~/Documents");
+  return out;
 }
 
 // ---------- the tools ----------
@@ -182,11 +185,11 @@ const TOOLS = [
     description: "Export a finished mock. Writes the handoff zip (mock.html, CHANGES.md, DESIGN.md, components/ with each new or changed component's HTML and exact CSS, README) and the standalone mock HTML into a folder (default ~/Downloads). Write CHANGES.md into the mock's folder first (its path is in mock_context), describing what changed for whoever builds it; without it the zip carries the raw diff.",
     inputSchema: {
       type: "object",
-      properties: { slug: { type: "string" }, folder: { type: "string", description: "Where to write the files; default ~/Downloads" } },
+      properties: { slug: { type: "string" }, folder: { type: "string", description: "Where to write the files: ~/Downloads (the default), ~/Desktop or ~/Documents, or a folder inside one of them" } },
       required: ["slug"],
     },
     async run({ slug, folder }) {
-      const out = path.resolve(folder || path.join(os.homedir(), "Downloads"));
+      const out = exportFolder(folder);
       fs.mkdirSync(out, { recursive: true });
       const context = await call(`/mock-context?slug=${encodeURIComponent(slug)}`);
       if (!context.ok) return context;

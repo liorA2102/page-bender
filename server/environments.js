@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_DIR, REPO_ROOT } from "./paths.js";
+import { hostAllowed } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(CONFIG_DIR, "environments.local.json");
@@ -67,8 +68,15 @@ function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2), "utf8");
 }
 
+// An environment name as the service makes them: lowercase letters, digits and
+// dashes. Anything else (a dot, a slash, a colon, a "#") could turn the host
+// template into another host, so such an entry is dropped.
+const ENV_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+const validEnvironments = (list) => list.filter((e) => e && typeof e === "object" && ENV_NAME.test(String(e.environment || "")));
+
 // "cms-{env}.example.com" -> "cms-navy.example.com", and back.
 function hostFor(product, env) {
+  if (!ENV_NAME.test(String(env || ""))) throw new Error(`not an environment name: ${String(env).slice(0, 60)}`);
   return product.envHost.replace("{env}", env);
 }
 
@@ -118,8 +126,9 @@ export function setListFetcher(fn) {
 // A list Claude Code fetched and handed over: the environment service's raw
 // result, an object with an "environments" array, or the array itself.
 export function acceptList(payload) {
-  const environments = Array.isArray(payload) ? payload : Array.isArray(payload?.environments) ? payload.environments : null;
-  if (!environments) return { ok: false, error: "expected the environment service's result, with an environments list" };
+  const raw = Array.isArray(payload) ? payload : Array.isArray(payload?.environments) ? payload.environments : null;
+  if (!raw) return { ok: false, error: "expected the environment service's result, with an environments list" };
+  const environments = validEnvironments(raw);
   listCache = { refreshedAt: Date.now(), environments, status: "ok", error: null };
   writeJson(CACHE_FILE, listCache);
   console.log(`[environments] list handed over: ${environments.length} environments`);
@@ -141,7 +150,7 @@ export function refreshList() {
     .then((r) => {
       // A failed refresh keeps the last good list and says why.
       listCache = r.ok
-        ? { refreshedAt: Date.now(), environments: r.environments, status: "ok", error: null }
+        ? { refreshedAt: Date.now(), environments: validEnvironments(r.environments || []), status: "ok", error: null }
         : { ...listCache, status: r.authExpired ? "auth-expired" : "error", error: r.error, failedAt: Date.now() };
       writeJson(CACHE_FILE, listCache);
       console.log(`[environments] refresh ${r.ok ? `ok, ${r.environments.length} environments` : `failed: ${r.error}`} in ${Date.now() - startedAt}ms`);
@@ -162,7 +171,10 @@ async function currentList({ force = false } = {}) {
 
 // ---- Picking one ----
 
+// Only ever an allowed non-prod copy: a host the template made from a bad
+// name, or a template pointing elsewhere, is never contacted.
 async function answers(host) {
+  if (!hostAllowed(`https://${host}/`)) return false;
   try {
     const r = await fetch(`https://${host}/`, { redirect: "manual", signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS) });
     return r.status < 500;
@@ -231,7 +243,7 @@ export async function findEnvironment({ productKey, pageUrl, force, fetchThrough
 
   const list = await currentList({ force });
   const now = Date.now();
-  const described = list.environments
+  const described = validEnvironments(list.environments || [])
     .filter((e) => e.status === "ready")
     .filter((e) => !(e.parameters && e.parameters.pool)) // CI pools live one day and clear their data
     .map((e) => describe(config, product, e))

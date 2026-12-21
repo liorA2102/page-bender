@@ -30,6 +30,19 @@
   // key and this constant together, never one alone.
   const EXTENSION_ID = "kchppglignbbknfbelfmfghchabkcdha";
 
+  // Everything the captured page supplies (its text, class names, measured
+  // styles) is untrusted. Escape it for HTML text and quoted attributes alike.
+  const HTML_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const escHtml = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => HTML_ESC[c]);
+  // A CSS value that goes inside style="…": escaped, and cut at anything that
+  // could end the declaration or load a resource.
+  const cssVal = (v) => escHtml(/[;{}\\<>]|url\s*\(|expression\s*\(|@import/i.test(String(v)) ? "inherit" : v);
+  // A link target from server data: only this server's own paths or https.
+  const safeHref = (u) => {
+    const s = String(u == null ? "" : u);
+    return escHtml(/^(\/(?!\/)|https:\/\/|#)/i.test(s) ? s : "#");
+  };
+
   let history = [];
   let pointer = -1;
   let selectMode = false;
@@ -500,10 +513,14 @@
     // created. An uncaught throw here would skip both the timeout cleanup
     // and any status update, leaving the UI stuck on "capturing
     // screenshot…" forever with no visible explanation.
-    try {
+    // The extension takes a screenshot only with a fresh ticket from this
+    // server (it checks the ticket against the token it holds).
+    fetch("/screenshot-ticket", { cache: "no-store" }).then((r) => r.json()).then(({ ticket }) => {
+      if (settled) return;
+      if (!ticket) throw new Error("the server gave no screenshot ticket");
       chrome.runtime.sendMessage(
         EXTENSION_ID,
-        { type: "PM_SCREENSHOT" },
+        { type: "PM_SCREENSHOT", ticket },
         (resp) => {
           if (settled) return; // timeout already fired first
           settled = true;
@@ -526,13 +543,15 @@
           });
         }
       );
-    } catch (err) {
+    }).catch((err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      console.error("[page-bender] area screenshot: sendMessage threw:", err.message);
-      setStatus("extension was reloaded — reload this tab, then try the screenshot again");
-    }
+      console.error("[page-bender] area screenshot: failed before sending:", err.message);
+      setStatus(/context invalidated/i.test(err.message)
+        ? "extension was reloaded — reload this tab, then try the screenshot again"
+        : `screenshot failed: ${err.message}`);
+    });
   }
 
   function cropToSelection(dataUrl, rect) {
@@ -797,7 +816,7 @@
     };
     const currentNorm = norm(current);
     const swatches = palette.map((c) =>
-      `<button class="pm-qe-swatch${norm(c) === currentNorm ? " pm-qe-active" : ""}" data-target="${target}" data-color="${c}" style="background:${c};" title="${c}"></button>`
+      `<button class="pm-qe-swatch${norm(c) === currentNorm ? " pm-qe-active" : ""}" data-target="${escHtml(target)}" data-color="${escHtml(c)}" style="background:${cssVal(c)};" title="${escHtml(c)}"></button>`
     ).join("");
     return `
       <div class="pm-qe-row">
@@ -848,7 +867,7 @@
     const cls = el.classList[0] ? `.${el.classList[0]}` : "";
     quickEdit.innerHTML = `
       <div class="pm-qe-head">
-        <span class="pm-qe-tag" title="${el.tagName.toLowerCase()}${cls}">${el.tagName.toLowerCase()}${cls}</span>
+        <span class="pm-qe-tag" title="${escHtml(el.tagName.toLowerCase() + cls)}">${escHtml(el.tagName.toLowerCase() + cls)}</span>
         <div class="pm-qe-headBtns">
           <button class="pm-qe-min" title="Minimize">${ICONS.minimize}</button>
           <button class="pm-qe-close" title="Close">${ICONS.close}</button>
@@ -1591,11 +1610,8 @@
   let dsTimer = null;
   let dsWasBusy = false;
 
-  function escapeText(t) {
-    const d = document.createElement("div");
-    d.textContent = t == null ? "" : String(t);
-    return d.innerHTML;
-  }
+  // Text and quotes both, so its output is safe inside a quoted attribute too.
+  const escapeText = escHtml;
   function formatDay(date) {
     return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   }
@@ -1650,12 +1666,12 @@
       dsEl.classList.add("pm-learning");
       text = `Learning ${label}: ${d.learning.done} of ${d.learning.total} pages`;
     } else if (d.full) {
-      text = `<a href="${escapeText(d.full.url)}" target="_blank" rel="noopener">${label} design system · ${escapeText(formatDay(d.full.date))} · ${d.full.components} components</a>`;
+      text = `<a href="${safeHref(d.full.url)}" target="_blank" rel="noopener">${label} design system · ${escapeText(formatDay(d.full.date))} · ${d.full.components} components</a>`;
     } else if (d.quick) {
-      text = `<a href="${escapeText(d.quick.url || "#")}" target="_blank" rel="noopener">${label} quick design system · ${d.quick.pages} pages · ${escapeText(formatDay(d.quick.date))}</a>`;
+      text = `<a href="${safeHref(d.quick.url || "#")}" target="_blank" rel="noopener">${label} quick design system · ${d.quick.pages} pages · ${escapeText(formatDay(d.quick.date))}</a>`;
     } else if (d.copy === "sign-in") {
       dsEl.classList.add("pm-warn");
-      text = `${pageNote} To learn all of ${label}, sign in to its copy once. <a href="${escapeText(d.signInUrl)}" target="_blank" rel="noopener">Sign in</a>`;
+      text = `${pageNote} To learn all of ${label}, sign in to its copy once. <a href="${safeHref(d.signInUrl)}" target="_blank" rel="noopener">Sign in</a>`;
     } else if (d.copy === "none") {
       text = `${pageNote} No running ${label} copy to learn more from right now.`;
     } else if (d.learnError) {
@@ -1892,15 +1908,15 @@
       const h = "#" + [m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("");
       return m[4] != null && Number(m[4]) < 1 ? `${h} ${Math.round(Number(m[4]) * 100)}%` : h;
     };
-    const sw = (arr, type) => arr.map((c) => `<div class="pm-dl-sw" data-hl="${type}:${esc(c.value)}" title="${esc(c.value)} · used ${c.count}×"><span style="background:${esc(c.value)}"></span><span>${esc(hex(c.value))}</span></div>`).join("");
+    const sw = (arr, type) => arr.map((c) => `<div class="pm-dl-sw" data-hl="${type}:${esc(c.value)}" title="${esc(c.value)} · used ${c.count}×"><span style="background:${cssVal(c.value)}"></span><span>${esc(hex(c.value))}</span></div>`).join("");
     const fam = d.fontFamilies && d.fontFamilies[0] ? d.fontFamilies[0].value : "inherit";
     const type = (d.typeScale || []).map((t) => {
       const [size, weight] = t.value.split(" / ");
-      return `<div class="pm-dl-type" data-hl="type:${esc(size)} / ${esc(weight)}"><span style="font-family:${esc(fam)};font-size:${esc(size)};font-weight:${esc(weight)};line-height:1.2">The quick brown fox</span><span>${esc(size)} · ${esc(weight)}</span></div>`;
+      return `<div class="pm-dl-type" data-hl="type:${esc(size)} / ${esc(weight)}"><span style="font-family:${cssVal(fam)};font-size:${cssVal(size)};font-weight:${cssVal(weight)};line-height:1.2">The quick brown fox</span><span>${esc(size)} · ${esc(weight)}</span></div>`;
     }).join("");
-    const radii = (d.radii || []).map((r) => `<div class="pm-dl-shape" data-hl="radius:${esc(r.value)}" style="border-radius:${esc(r.value)}"><span>${esc(r.value.split(" ")[0])}</span></div>`).join("");
-    const borders = (d.borders || []).map((b) => `<div class="pm-dl-line" data-hl="border:${esc(b.value)}"><i style="border:${esc(b.value)};background:transparent"></i>${esc(b.value.replace(/rgba?\([^)]*\)/, (c) => hex(c)))}</div>`).join("");
-    const shadows = (d.shadows || []).map((sh) => `<div class="pm-dl-shape" style="box-shadow:${esc(sh.value)}"></div>`).join("");
+    const radii = (d.radii || []).map((r) => `<div class="pm-dl-shape" data-hl="radius:${esc(r.value)}" style="border-radius:${cssVal(r.value)}"><span>${esc(r.value.split(" ")[0])}</span></div>`).join("");
+    const borders = (d.borders || []).map((b) => `<div class="pm-dl-line" data-hl="border:${esc(b.value)}"><i style="border:${cssVal(b.value)};background:transparent"></i>${esc(b.value.replace(/rgba?\([^)]*\)/, (c) => hex(c)))}</div>`).join("");
+    const shadows = (d.shadows || []).map((sh) => `<div class="pm-dl-shape" style="box-shadow:${cssVal(sh.value)}"></div>`).join("");
     const primary = libs.find((l) => !l.styling);
     designPanel.innerHTML = `
       <button class="pm-dl-close" title="Close">&times;</button>

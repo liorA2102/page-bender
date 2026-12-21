@@ -76,6 +76,10 @@ else
   echo "Installed, but the server didn't respond yet — check $HOME/Library/Logs/PageMock/server.err.log"
 fi
 
+# Chrome loads the extension from a copy under ~/.page-bender, with the
+# server's token beside it; the token never goes in this folder.
+EXTENSION_DIR="$(node "$DIR/extension-copy.mjs")" || { echo "Couldn't prepare the extension copy (is the server running?)"; exit 1; }
+
 echo ""
 echo "Last step: load the extension into Chrome."
 echo "  1. In the Chrome tab that's about to open, turn on Developer Mode (top-right)."
